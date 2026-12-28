@@ -25,7 +25,7 @@ enum Ipv6PolicyMode {
 
 enum InternetSharingControlMode {
   deepLinkAssist,
-  accessibilityOneClick,
+  experimentalAutoStart,
 }
 
 enum InterfaceRole {
@@ -188,18 +188,154 @@ class PrivilegedCommandItem {
 
 class PrivilegedActionPlan {
   const PrivilegedActionPlan({
+    required this.planId,
     required this.isStartAction,
     required this.title,
     required this.subtitle,
+    required this.blockedReason,
     required this.diffs,
     required this.commands,
   });
 
+  final String planId;
   final bool isStartAction;
   final String title;
   final String subtitle;
+  final String blockedReason;
   final List<ConfigDiffItem> diffs;
   final List<PrivilegedCommandItem> commands;
+}
+
+class VerificationCheckItem {
+  const VerificationCheckItem({
+    required this.name,
+    required this.passed,
+    required this.detail,
+  });
+
+  final String name;
+  final bool passed;
+  final String detail;
+}
+
+class BaselineVerificationReport {
+  const BaselineVerificationReport({
+    required this.passed,
+    required this.snapshotId,
+    required this.summary,
+    required this.checks,
+  });
+
+  final bool passed;
+  final String snapshotId;
+  final String summary;
+  final List<VerificationCheckItem> checks;
+}
+
+class HostVpnHealthReport {
+  const HostVpnHealthReport({
+    required this.healthy,
+    required this.rttMs,
+    required this.summary,
+    required this.checks,
+  });
+
+  final bool healthy;
+  final double rttMs;
+  final String summary;
+  final List<VerificationCheckItem> checks;
+}
+
+class HotspotRuntimeInfo {
+  const HotspotRuntimeInfo({
+    required this.internetSharingRunning,
+    required this.bootpdRunning,
+    required this.bridgeName,
+    required this.bridgeIp,
+    required this.bridgeSubnet,
+    required this.bridgeUp,
+    required this.apActive,
+    required this.upstreamInterface,
+    required this.natPrimaryDevice,
+    required this.accessibilityTrusted,
+    required this.canStartWifiHotspot,
+    required this.blockerReason,
+    required this.advisoryNote,
+  });
+
+  final bool internetSharingRunning;
+  final bool bootpdRunning;
+  final String bridgeName;
+  final String bridgeIp;
+  final String bridgeSubnet;
+  final bool bridgeUp;
+  final bool apActive;
+  final String upstreamInterface;
+  final String natPrimaryDevice;
+  final bool accessibilityTrusted;
+  final bool canStartWifiHotspot;
+  final String blockerReason;
+  final String advisoryNote;
+}
+
+class AutoResumePreferences {
+  const AutoResumePreferences({
+    required this.autoResumeEnabled,
+    required this.autoStartMode,
+    required this.lastHotspotWanted,
+    required this.lastVpnBridgeWanted,
+  });
+
+  final bool autoResumeEnabled;
+  final InternetSharingControlMode autoStartMode;
+  final bool lastHotspotWanted;
+  final bool lastVpnBridgeWanted;
+}
+
+class HelperStatusInfo {
+  const HelperStatusInfo({
+    required this.installed,
+    required this.running,
+    required this.killSwitchLocked,
+    required this.utunName,
+    required this.pfAnchor,
+    required this.activeRules,
+    required this.socksPort,
+    required this.message,
+  });
+
+  final bool installed;
+  final bool running;
+  final bool killSwitchLocked;
+  final String utunName;
+  final String pfAnchor;
+  final String activeRules;
+  final int socksPort;
+  final String message;
+}
+
+class HelperActionResult {
+  const HelperActionResult({
+    required this.succeeded,
+    required this.message,
+    this.installed,
+    this.running,
+    this.killSwitchLocked,
+    this.utunName,
+    this.pfAnchor,
+    this.activeRules,
+    this.socksPort,
+  });
+
+  final bool succeeded;
+  final String message;
+  final bool? installed;
+  final bool? running;
+  final bool? killSwitchLocked;
+  final String? utunName;
+  final String? pfAnchor;
+  final String? activeRules;
+  final int? socksPort;
 }
 
 class SystemSnapshotRecord {

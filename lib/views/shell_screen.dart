@@ -51,14 +51,16 @@ class TunBridgeShellScreen extends StatelessWidget {
 
   Widget _buildSidebar() {
     final HotspotLifecycleState state = controller.lifecycleState;
+    final bool wifiOn = controller.wifiHotspotActive;
     final Color dotCol = switch (state) {
-      HotspotLifecycleState.stopped => MacDesktopPalette.textMuted,
-      HotspotLifecycleState.running => MacDesktopPalette.emerald,
+      HotspotLifecycleState.stopped =>
+        wifiOn ? MacDesktopPalette.emerald : MacDesktopPalette.textMuted,
+      HotspotLifecycleState.running => MacDesktopPalette.accentSky,
       HotspotLifecycleState.killSwitchLocked => MacDesktopPalette.crimson,
     };
     final String stateText = switch (state) {
-      HotspotLifecycleState.stopped => '网关待命',
-      HotspotLifecycleState.running => '热点转发中',
+      HotspotLifecycleState.stopped => wifiOn ? '普通直连热点' : '网关待命',
+      HotspotLifecycleState.running => '热点走 VPN',
       HotspotLifecycleState.killSwitchLocked => '防泄漏锁定',
     };
 

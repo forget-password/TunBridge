@@ -1,0 +1,300 @@
+//go:build darwin
+
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"sync"
+	"syscall"
+	"time"
+
+	"tunbridge-helper/internal/hotspot"
+	"tunbridge-helper/internal/launchd"
+	"tunbridge-helper/internal/pf"
+	"tunbridge-helper/internal/tunnel"
+)
+
+type requestMsg struct {
+	Action       string `json:"action"`
+	BridgeIf     string `json:"bridgeIf,omitempty"`
+	BridgeSubnet string `json:"bridgeSubnet,omitempty"`
+	UpstreamIf   string `json:"upstreamIf,omitempty"`
+	SocksPort    int    `json:"socksPort,omitempty"`
+	BlockIPv6    bool   `json:"blockIpv6,omitempty"`
+}
+
+type statusPayload struct {
+	OK               bool   `json:"ok"`
+	Running          bool   `json:"running"`
+	KillSwitchLocked bool   `json:"killSwitchLocked"`
+	UtunName         string `json:"utunName"`
+	PfAnchor         string `json:"pfAnchor"`
+	ActiveRules      string `json:"activeRules"`
+	SocksPort        int    `json:"socksPort"`
+	Message          string `json:"message"`
+}
+
+type controller struct {
+	mu          sync.Mutex
+	engine      *tunnel.Engine
+	pfToken     string
+	activeRules string
+	socksPort   int
+	ownerConn   net.Conn
+}
+
+func (c *controller) status(ok bool, msg string) statusPayload {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	running := c.engine != nil
+	utunName := ""
+	locked := false
+	if c.engine != nil {
+		utunName = c.engine.UtunName()
+		locked = c.engine.IsKillSwitchLocked()
+	}
+	return statusPayload{
+		OK:               ok,
+		Running:          running,
+		KillSwitchLocked: locked,
+		UtunName:         utunName,
+		PfAnchor:         pf.AnchorName,
+		ActiveRules:      c.activeRules,
+		SocksPort:        c.socksPort,
+		Message:          msg,
+	}
+}
+
+func (c *controller) start(req requestMsg, conn net.Conn) statusPayload {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.engine != nil {
+		c.stopLocked()
+	}
+
+	if err := tunnel.ProbeSocks5(req.SocksPort); err != nil {
+		return statusPayload{
+			OK:       false,
+			PfAnchor: pf.AnchorName,
+			Message:  fmt.Sprintf("宿主机 SOCKS5 端口 127.0.0.1:%d 不可达: %v", req.SocksPort, err),
+		}
+	}
+
+	eng, err := tunnel.StartEngine(tunnel.EngineConfig{
+		SocksPort: req.SocksPort,
+		BlockIPv6: req.BlockIPv6,
+	})
+	if err != nil {
+		return statusPayload{
+			OK:       false,
+			PfAnchor: pf.AnchorName,
+			Message:  fmt.Sprintf("启动专属 utun 隧道失败: %v", err),
+		}
+	}
+
+	token, rules, err := pf.Apply(pf.RuleConfig{
+		UpstreamIf:   req.UpstreamIf,
+		BridgeIf:     req.BridgeIf,
+		BridgeSubnet: req.BridgeSubnet,
+		UtunIf:       eng.UtunName(),
+		UtunPeerIP:   "10.255.255.2",
+		BlockIPv6:    req.BlockIPv6,
+	})
+	if err != nil {
+		eng.Close()
+		return statusPayload{
+			OK:       false,
+			PfAnchor: pf.AnchorName,
+			Message:  fmt.Sprintf("加载内存态 PF 子锚点失败: %v", err),
+		}
+	}
+
+	c.engine = eng
+	c.pfToken = token
+	c.activeRules = rules
+	c.socksPort = req.SocksPort
+	c.ownerConn = conn
+
+	return statusPayload{
+		OK:               true,
+		Running:          true,
+		KillSwitchLocked: eng.IsKillSwitchLocked(),
+		UtunName:         eng.UtunName(),
+		PfAnchor:         pf.AnchorName,
+		ActiveRules:      rules,
+		SocksPort:        req.SocksPort,
+		Message:          fmt.Sprintf("已启动专属隧道 %s 并加载内存态 PF 锚点 %s", eng.UtunName(), pf.AnchorName),
+	}
+}
+
+func (c *controller) stopLocked() {
+	if c.pfToken != "" || c.engine != nil {
+		_ = pf.Flush(c.pfToken)
+		c.pfToken = ""
+	}
+	if c.engine != nil {
+		c.engine.Close()
+		c.engine = nil
+	}
+	c.activeRules = ""
+	c.ownerConn = nil
+}
+
+func (c *controller) stop() statusPayload {
+	c.mu.Lock()
+	c.stopLocked()
+	c.mu.Unlock()
+	return c.status(true, "已清空内存态 PF 子锚点并销毁专属 utun 隧道")
+}
+
+func (c *controller) cleanupIfOwner(conn net.Conn) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ownerConn == conn {
+		c.stopLocked()
+		return true
+	}
+	return false
+}
+
+func main() {
+	// Ultra-low resource footprint caps for Go runtime
+	debug.SetMemoryLimit(16 << 20)
+	debug.SetGCPercent(50)
+
+	socketPath := flag.String("socket", "", "optional manual unix socket path (overrides launchd socket activation)")
+	flag.Parse()
+
+	var (
+		ln        net.Listener
+		err       error
+		onDemand  bool
+	)
+
+	if *socketPath != "" {
+		_ = os.Remove(*socketPath)
+		ln, err = net.Listen("unix", *socketPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "listen %s failed: %v\n", *socketPath, err)
+			os.Exit(1)
+		}
+		_ = os.Chmod(*socketPath, 0666)
+	} else {
+		ln, err = launchd.ActivateSocket("Listeners")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "launchd socket activation failed: %v\n", err)
+			os.Exit(1)
+		}
+		onDemand = true
+	}
+	defer ln.Close()
+
+	ctrl := &controller{}
+
+	// Ensure clean teardown on SIGTERM / SIGINT
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		ctrl.stop()
+		os.Exit(0)
+	}()
+
+	var activeConns sync.WaitGroup
+	var connCountMu sync.Mutex
+	openConns := 0
+
+	// When activated on-demand by launchd, exit automatically if idle to achieve 0 CPU / 0 RAM.
+	idleExitCh := make(chan struct{}, 1)
+	if onDemand {
+		go func() {
+			timer := time.NewTimer(15 * time.Second)
+			defer timer.Stop()
+			for {
+				select {
+				case <-timer.C:
+					connCountMu.Lock()
+					idle := openConns == 0 && !ctrl.status(true, "").Running
+					connCountMu.Unlock()
+					if idle {
+						ctrl.stop()
+						os.Exit(0)
+					}
+					timer.Reset(5 * time.Second)
+				case <-idleExitCh:
+					timer.Reset(1500 * time.Millisecond)
+				}
+			}
+		}()
+	}
+
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			ctrl.stop()
+			return
+		}
+		connCountMu.Lock()
+		openConns++
+		connCountMu.Unlock()
+
+		activeConns.Add(1)
+		go func(c net.Conn) {
+			defer activeConns.Done()
+			defer func() {
+				// Kernel-level EOF watchdog: if the main Flutter app exits, crashes,
+				// or is SIGKILL'd, immediately flush memory PF anchor & destroy utun.
+				wasOwner := ctrl.cleanupIfOwner(c)
+				_ = c.Close()
+
+				connCountMu.Lock()
+				openConns--
+				shouldExit := onDemand && openConns == 0 && (wasOwner || !ctrl.status(true, "").Running)
+				connCountMu.Unlock()
+
+				if shouldExit {
+					select {
+					case idleExitCh <- struct{}{}:
+					default:
+					}
+				}
+			}()
+
+			scanner := bufio.NewScanner(c)
+			enc := json.NewEncoder(c)
+			for scanner.Scan() {
+				var req requestMsg
+				if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+					_ = enc.Encode(ctrl.status(false, "invalid json request"))
+					continue
+				}
+				var resp statusPayload
+				switch req.Action {
+				case "status":
+					resp = ctrl.status(true, "ok")
+				case "start":
+					resp = ctrl.start(req, c)
+				case "stop":
+					resp = ctrl.stop()
+				case "try_enable_hotspot":
+					if err := hotspot.TryEnableExperimental(req.UpstreamIf); err != nil {
+						resp = ctrl.status(false, fmt.Sprintf("实验性自动拉起热点失败，将降级打开系统设置: %v", err))
+					} else {
+						resp = ctrl.status(true, "已尝试通过 com.apple.nat.plist 拉起系统互联网共享")
+					}
+				default:
+					resp = ctrl.status(false, "unknown action: "+req.Action)
+				}
+				_ = enc.Encode(resp)
+			}
+		}(conn)
+	}
+}

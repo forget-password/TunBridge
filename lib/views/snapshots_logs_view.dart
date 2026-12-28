@@ -1,3 +1,4 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import '../models/architecture_models.dart';
 import '../state/tun_bridge_controller.dart';
@@ -26,18 +27,109 @@ class SnapshotsLogsView extends StatelessWidget {
   }
 
   Widget _buildSnapshotsCard() {
+    final BaselineVerificationReport? verify = controller.latestVerification;
+
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 10,
         children: [
-          const MacSectionTitle(
-            title: '网络配置快照与基线还原记录',
-            trailing: MonoTag(
-              text: '变更前自动备份',
-              color: MacDesktopPalette.emerald,
-            ),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            runSpacing: 6,
+            children: [
+              const Text(
+                '网络配置快照与基线还原记录',
+                style: TextStyle(
+                  color: MacDesktopPalette.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 8,
+                children: [
+                  MacButton(
+                    label: '保存基线快照',
+                    compact: true,
+                    icon: CupertinoIcons.camera,
+                    onPressed: controller.captureManualSnapshot,
+                  ),
+                  MacButton(
+                    label: '核对恢复状态',
+                    compact: true,
+                    primary: true,
+                    icon: CupertinoIcons.checkmark_shield,
+                    onPressed: controller.verifyBaselineRestoration,
+                  ),
+                ],
+              ),
+            ],
           ),
+          if (verify != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: (verify.passed
+                        ? MacDesktopPalette.emerald
+                        : MacDesktopPalette.crimson)
+                    .withValues(alpha: 0.09),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: (verify.passed
+                          ? MacDesktopPalette.emerald
+                          : MacDesktopPalette.crimson)
+                      .withValues(alpha: 0.45),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 6,
+                children: [
+                  Text(
+                    verify.summary,
+                    style: const TextStyle(
+                      color: MacDesktopPalette.textPrimary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    children: [
+                      for (final VerificationCheckItem c in verify.checks)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 4,
+                          children: [
+                            Icon(
+                              c.passed
+                                  ? CupertinoIcons.checkmark_circle_fill
+                                  : CupertinoIcons.xmark_circle_fill,
+                              size: 13,
+                              color: c.passed
+                                  ? MacDesktopPalette.emerald
+                                  : MacDesktopPalette.crimson,
+                            ),
+                            Text(
+                              '${c.name}: ${c.detail}',
+                              style: const TextStyle(
+                                fontFamily: MacDesktopPalette.monoFont,
+                                color: MacDesktopPalette.textSecondary,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           for (final SystemSnapshotRecord snap in controller.snapshots)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),

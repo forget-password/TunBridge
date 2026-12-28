@@ -67,11 +67,15 @@ final class NetworkDiagnosticsService {
 
     let upstreamRaw = rawIfaces[routes.defaultInterface]
     let upstreamIp = upstreamRaw?.ipv4List.first ?? "未连接"
+    let upstreamGlobalIpv6 = upstreamRaw?.ipv6List.first {
+      !$0.lowercased().hasPrefix("fe80:") && !$0.hasPrefix("::1")
+    } ?? ""
 
     let scopedDns = readScopedDnsSummary()
     let dhcpLeases = readDhcpLeases()
     let risks = buildRiskFindings(
       routes: routes,
+      upstreamGlobalIpv6: upstreamGlobalIpv6,
       natPlist: natPlist,
       mihomoInstances: mihomoList,
       scopedDns: scopedDns
@@ -676,6 +680,7 @@ final class NetworkDiagnosticsService {
 
   private func buildRiskFindings(
     routes: RouteTableSnapshot,
+    upstreamGlobalIpv6: String,
     natPlist: [String: Any],
     mihomoInstances: [[String: Any]],
     scopedDns: String
@@ -699,6 +704,16 @@ final class NetworkDiagnosticsService {
         "title": "系统共享主接口 (\(natPrimary)) 与当前活跃上游 (\(routes.defaultInterface)) 不一致",
         "currentState": "com.apple.nat.plist PrimaryInterface = \(natPrimary)",
         "protectionRule": "启动共享前需在系统设置中将来源切换为 \(routes.defaultInterface)，防止 SIOCSETROUTERMODE 误清本机地址",
+        "isWarning": true,
+      ])
+    }
+
+    if !upstreamGlobalIpv6.isEmpty {
+      findings.append([
+        "code": "IPV6-WAN",
+        "title": "物理上游 (\(routes.defaultInterface)) 存在全局公网 IPv6 地址",
+        "currentState": "\(routes.defaultInterface) inet6 \(upstreamGlobalIpv6)",
+        "protectionRule": "代理核心未开启 IPv6 时，PF 独立锚点强制阻断热点非链路本地 IPv6，防止双栈客户端直连泄漏",
         "isWarning": true,
       ])
     }

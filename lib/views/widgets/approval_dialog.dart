@@ -11,7 +11,7 @@ class ApprovalReviewDialog extends StatefulWidget {
   });
 
   final PrivilegedActionPlan plan;
-  final VoidCallback onApproved;
+  final ValueChanged<List<String>> onApproved;
 
   @override
   State<ApprovalReviewDialog> createState() => _ApprovalReviewDialogState();
@@ -103,6 +103,43 @@ class _ApprovalReviewDialogState extends State<ApprovalReviewDialog> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: 12,
                     children: [
+                      if (widget.plan.blockedReason.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MacDesktopPalette.crimson
+                                .withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: MacDesktopPalette.crimson
+                                  .withValues(alpha: 0.55),
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 8,
+                            children: [
+                              const Icon(
+                                CupertinoIcons.exclamationmark_triangle_fill,
+                                color: MacDesktopPalette.crimson,
+                                size: 15,
+                              ),
+                              Expanded(
+                                child: Text(
+                                  '前置条件拦截：${widget.plan.blockedReason}',
+                                  style: const TextStyle(
+                                    color: MacDesktopPalette.textPrimary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       const MacSectionTitle(title: '网络配置变更预览'),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -274,10 +311,13 @@ class _ApprovalReviewDialogState extends State<ApprovalReviewDialog> {
                       MacButton(
                         label: widget.plan.isStartAction ? '批准并启动' : '批准并还原',
                         primary: true,
-                        onPressed: _allChecked
+                        onPressed: (_allChecked &&
+                                widget.plan.blockedReason.isEmpty)
                             ? () {
+                                final List<String> ids =
+                                    _checkedIds.toList(growable: false);
                                 Navigator.of(context).pop();
-                                widget.onApproved();
+                                widget.onApproved(ids);
                               }
                             : null,
                       ),

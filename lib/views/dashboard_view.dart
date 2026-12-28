@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../models/architecture_models.dart';
 import '../state/tun_bridge_controller.dart';
 import '../theme/macos_theme.dart';
-import 'widgets/approval_dialog.dart';
 import 'widgets/traffic_sparkline.dart';
 
 class DashboardView extends StatelessWidget {
@@ -14,15 +13,36 @@ class DashboardView extends StatelessWidget {
 
   final TunBridgeController controller;
 
-  void _openApproval(BuildContext context, PrivilegedActionPlan plan) {
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => ApprovalReviewDialog(
-        plan: plan,
-        onApproved: () => controller.commitApprovedPlan(plan),
+  void _showNotice(BuildContext context, String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: MacDesktopPalette.cardAltBg,
+        content: Text(
+          message,
+          style: const TextStyle(
+            color: MacDesktopPalette.textPrimary,
+            fontSize: 12,
+          ),
+        ),
+        duration: const Duration(seconds: 4),
       ),
     );
+  }
+
+  Future<void> _onToggleWifiHotspot(BuildContext context, bool targetOn) async {
+    final String? notice = await controller.toggleWifiHotspot(
+      targetOn: targetOn,
+    );
+    if (notice != null && notice.isNotEmpty && context.mounted) {
+      _showNotice(context, notice);
+    }
+  }
+
+  Future<void> _onToggleVpnBridge(BuildContext context, bool targetOn) async {
+    final String? err = await controller.setVpnBridgeEnabled(targetOn);
+    if (err != null && err.isNotEmpty && context.mounted) {
+      _showNotice(context, err);
+    }
   }
 
   @override
@@ -31,13 +51,15 @@ class DashboardView extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 14,
       children: [
+        if (controller.hotspotResumeBanner.isNotEmpty)
+          _buildResumeBanner(context),
         IntrinsicHeight(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 14,
             children: [
-              Expanded(flex: 5, child: _buildGatewaySwitchCard(context)),
-              Expanded(flex: 6, child: _buildThroughputCard()),
+              Expanded(flex: 6, child: _buildDualSwitchCard(context)),
+              Expanded(flex: 5, child: _buildThroughputCard()),
             ],
           ),
         ),
@@ -47,85 +69,81 @@ class DashboardView extends StatelessWidget {
     );
   }
 
-  Widget _buildGatewaySwitchCard(BuildContext context) {
-    final HotspotLifecycleState state = controller.lifecycleState;
-    final MihomoInstanceInfo? core = controller.selectedMihomo;
-    final bool isActive = state != HotspotLifecycleState.stopped;
+  Widget _buildResumeBanner(BuildContext context) {
+    return MacCard(
+      borderColor: MacDesktopPalette.amber.withValues(alpha: 0.5),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        spacing: 12,
+        children: [
+          Expanded(
+            child: Row(
+              spacing: 8,
+              children: [
+                const Icon(
+                  CupertinoIcons.info_circle_fill,
+                  size: 16,
+                  color: MacDesktopPalette.amber,
+                ),
+                Expanded(
+                  child: Text(
+                    controller.hotspotResumeBanner,
+                    style: const TextStyle(
+                      color: MacDesktopPalette.textPrimary,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          MacButton(
+            label: '去开启热点',
+            compact: true,
+            primary: true,
+            onPressed: () => _onToggleWifiHotspot(context, true),
+          ),
+        ],
+      ),
+    );
+  }
 
-    final (String statusLabel, Color statusColor) = switch (state) {
-      HotspotLifecycleState.stopped => ('未启用', MacDesktopPalette.textSecondary),
-      HotspotLifecycleState.running => ('正在共享代理', MacDesktopPalette.emerald),
+  Widget _buildDualSwitchCard(BuildContext context) {
+    final bool wifiOn = controller.wifiHotspotActive;
+    final HotspotLifecycleState vpnState = controller.lifecycleState;
+    final bool vpnOn = controller.vpnBridgeActive;
+    final MihomoInstanceInfo? core = controller.selectedMihomo;
+    final HotspotRuntimeInfo? rt = controller.hotspotRuntime;
+
+    final (String wifiLabel, Color wifiColor) = wifiOn
+        ? (vpnOn ? '运行中 (已走 VPN)' : '运行中 (普通直连热点)', MacDesktopPalette.emerald)
+        : ('未开启', MacDesktopPalette.textSecondary);
+
+    final (String vpnLabel, Color vpnColor) = switch (vpnState) {
+      HotspotLifecycleState.stopped => (
+          controller.helperInstalled ? '未开启 (空闲 0 进程)' : '未安装授权服务',
+          MacDesktopPalette.textSecondary,
+        ),
+      HotspotLifecycleState.running => (
+          '透明代理中 (${controller.dedicatedUtunName})',
+          MacDesktopPalette.accentSky,
+        ),
       HotspotLifecycleState.killSwitchLocked => (
-          '防泄漏已锁定',
+          '防泄漏阻断锁定',
           MacDesktopPalette.crimson,
         ),
     };
 
     return MacCard(
-      borderColor: state == HotspotLifecycleState.killSwitchLocked
+      borderColor: vpnState == HotspotLifecycleState.killSwitchLocked
           ? MacDesktopPalette.crimson.withValues(alpha: 0.55)
           : MacDesktopPalette.border,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        spacing: 14,
+        spacing: 12,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            spacing: 8,
-            children: [
-              Expanded(
-                child: Row(
-                  spacing: 10,
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: statusColor.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Icon(
-                        state == HotspotLifecycleState.killSwitchLocked
-                            ? CupertinoIcons.lock_shield_fill
-                            : CupertinoIcons.personalhotspot,
-                        color: statusColor,
-                        size: 18,
-                      ),
-                    ),
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        spacing: 2,
-                        children: [
-                          const Text(
-                            'Wi-Fi 热点透明代理',
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: MacDesktopPalette.textPrimary,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          StatusPill(label: statusLabel, color: statusColor),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              CupertinoSwitch(
-                value: isActive,
-                activeTrackColor: MacDesktopPalette.emerald,
-                onChanged: (_) {
-                  final PrivilegedActionPlan plan = isActive
-                      ? controller.buildStopApprovalPlan()
-                      : controller.buildStartApprovalPlan();
-                  _openApproval(context, plan);
-                },
-              ),
-            ],
-          ),
+          // Switch 1: Plain Wi-Fi Hotspot
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
@@ -134,68 +152,232 @@ class DashboardView extends StatelessWidget {
               border: Border.all(color: MacDesktopPalette.border),
             ),
             child: Column(
-              spacing: 7,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
               children: [
-                _KvRow(
-                  label: '热点 SSID',
-                  value: controller.hotspotSsid.isEmpty
-                      ? '加载中...'
-                      : controller.hotspotSsid,
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  spacing: 8,
+                  children: [
+                    Expanded(
+                      child: Row(
+                        spacing: 10,
+                        children: [
+                          Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: wifiColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: Icon(
+                              CupertinoIcons.personalhotspot,
+                              color: wifiColor,
+                              size: 16,
+                            ),
+                          ),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              spacing: 2,
+                              children: [
+                                const Text(
+                                  '1. Wi-Fi 热点（普通直连）',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: MacDesktopPalette.textPrimary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                StatusPill(label: wifiLabel, color: wifiColor),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    CupertinoSwitch(
+                      value: wifiOn,
+                      activeTrackColor: MacDesktopPalette.emerald,
+                      onChanged: (val) => _onToggleWifiHotspot(context, val),
+                    ),
+                  ],
                 ),
-                _KvRow(
-                  label: '无线接口 / 网段',
-                  value:
-                      '${controller.hotspotBand} • ${controller.hotspotGatewayIp}/24',
+                if (rt != null && rt.blockerReason.isNotEmpty)
+                  Text(
+                    rt.blockerReason,
+                    style: const TextStyle(
+                      color: MacDesktopPalette.crimson,
+                      fontSize: 11,
+                    ),
+                  )
+                else if (rt != null && rt.advisoryNote.isNotEmpty)
+                  Text(
+                    rt.advisoryNote,
+                    style: const TextStyle(
+                      color: MacDesktopPalette.amber,
+                      fontSize: 11,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
+          // Switch 2: Hotspot VPN Forwarding (Go On-Demand Helper)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: MacDesktopPalette.insetBg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: vpnState == HotspotLifecycleState.killSwitchLocked
+                    ? MacDesktopPalette.crimson.withValues(alpha: 0.6)
+                    : MacDesktopPalette.border,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  spacing: 8,
+                  children: [
+                    Expanded(
+                      child: Row(
+                        spacing: 10,
+                        children: [
+                          Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: vpnColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: Icon(
+                              vpnState == HotspotLifecycleState.killSwitchLocked
+                                  ? CupertinoIcons.lock_shield_fill
+                                  : CupertinoIcons.shield_lefthalf_fill,
+                              color: vpnColor,
+                              size: 16,
+                            ),
+                          ),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              spacing: 2,
+                              children: [
+                                const Text(
+                                  '2. 热点走 VPN（内存态无痕转发）',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: MacDesktopPalette.textPrimary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                StatusPill(label: vpnLabel, color: vpnColor),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    CupertinoSwitch(
+                      value: vpnOn,
+                      activeTrackColor: MacDesktopPalette.accentBlue,
+                      onChanged: controller.isBusyHelperAction
+                          ? null
+                          : (val) => _onToggleVpnBridge(context, val),
+                    ),
+                  ],
                 ),
-                _KvRow(
-                  label: '代理上游',
-                  value: core != null
-                      ? '${core.clientName} (127.0.0.1:${core.mixedPort})'
-                      : '未检测到 Mihomo 进程',
-                ),
-                _KvRow(
-                  label: '物理出口',
-                  value: controller.upstreamInterface.isEmpty
-                      ? '检测中...'
-                      : '${controller.upstreamInterface} (${controller.upstreamIp})',
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Text(
+                      core != null
+                          ? '代理核心: ${core.clientName} (127.0.0.1:${core.mixedPort})'
+                          : '未检测到 Mihomo / Clash 进程',
+                      style: const TextStyle(
+                        fontFamily: MacDesktopPalette.monoFont,
+                        color: MacDesktopPalette.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                    if (!controller.helperInstalled)
+                      MacButton(
+                        label: controller.isBusyHelperAction
+                            ? '安装中...'
+                            : '安装按需授权服务',
+                        compact: true,
+                        primary: true,
+                        onPressed: controller.isBusyHelperAction
+                            ? null
+                            : controller.installPrivilegedHelper,
+                      )
+                    else
+                      MacButton(
+                        label: '卸载服务',
+                        compact: true,
+                        onPressed: controller.isBusyHelperAction
+                            ? null
+                            : controller.uninstallPrivilegedHelper,
+                      ),
+                  ],
                 ),
               ],
             ),
           ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+
+          // Summary & quick actions
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
-              const Text(
-                '宿主机 VPN 独立运行',
-                style: TextStyle(
-                  color: MacDesktopPalette.textMuted,
-                  fontSize: 11.5,
-                ),
-              ),
-              if (isActive)
-                MacButton(
-                  label: state == HotspotLifecycleState.running
-                      ? '测试断流保护'
-                      : '恢复代理连接',
-                  compact: true,
-                  icon: state == HotspotLifecycleState.running
-                      ? CupertinoIcons.shield_slash
-                      : CupertinoIcons.arrow_clockwise,
-                  tintColor: state == HotspotLifecycleState.running
-                      ? MacDesktopPalette.crimson
-                      : MacDesktopPalette.emerald,
-                  onPressed: controller.toggleProxyDisconnectDrill,
-                )
-              else
-                MacButton(
-                  label: '启动网关...',
-                  compact: true,
-                  primary: true,
-                  onPressed: () => _openApproval(
-                    context,
-                    controller.buildStartApprovalPlan(),
+              InkWell(
+                onTap: controller.runHostVpnSelfCheck,
+                borderRadius: BorderRadius.circular(5),
+                child: Text(
+                  controller.hostVpnHealth != null
+                      ? (controller.hostVpnHealth!.healthy
+                          ? '本机 VPN 正常 (${controller.hostVpnHealth!.rttMs} ms)'
+                          : '本机 VPN 异常 (点击重检)')
+                      : '点击自检本机 VPN',
+                  style: TextStyle(
+                    color: controller.hostVpnHealth?.healthy == true
+                        ? MacDesktopPalette.emerald
+                        : MacDesktopPalette.textMuted,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 8,
+                children: [
+                  Text(
+                    '出口: ${controller.upstreamInterface.isEmpty ? "—" : controller.upstreamInterface} • ${controller.hotspotBridgeInterface}',
+                    style: const TextStyle(
+                      fontFamily: MacDesktopPalette.monoFont,
+                      color: MacDesktopPalette.textMuted,
+                      fontSize: 11,
+                    ),
+                  ),
+                  MacButton(
+                    label: '系统共享设置',
+                    compact: true,
+                    onPressed: controller.openSystemSharingPane,
+                  ),
+                ],
+              ),
             ],
           ),
         ],
@@ -251,7 +433,7 @@ class DashboardView extends StatelessWidget {
             ),
             child: TrafficSparkline(
               samples: controller.samples,
-              height: 108,
+              height: 118,
             ),
           ),
           Wrap(
@@ -357,7 +539,7 @@ class DashboardView extends StatelessWidget {
                       Expanded(flex: 2, child: _TableHead('分配 IP')),
                       Expanded(flex: 3, child: _TableHead('MAC 地址')),
                       Expanded(flex: 2, child: _TableHead('活跃会话')),
-                      Expanded(flex: 2, child: _TableHead('实时速率')),
+                      Expanded(flex: 2, child: _TableHead('状态')),
                     ],
                   ),
                 ),
@@ -373,48 +555,82 @@ class DashboardView extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ),
+                  )
+                else
+                  for (final HotspotClientLease c in clients)
+                    Container(
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: const BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(color: MacDesktopPalette.border),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: Text(
+                              c.hostname,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: MacDesktopPalette.textPrimary,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 2,
+                            child: Text(
+                              c.ipAddress,
+                              style: const TextStyle(
+                                fontFamily: MacDesktopPalette.monoFont,
+                                color: MacDesktopPalette.textSecondary,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 3,
+                            child: Text(
+                              c.macAddress,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: MacDesktopPalette.monoFont,
+                                color: MacDesktopPalette.textMuted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 2,
+                            child: Text(
+                              '${c.activeSessions}',
+                              style: const TextStyle(
+                                fontFamily: MacDesktopPalette.monoFont,
+                                color: MacDesktopPalette.textSecondary,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 2,
+                            child: Text(
+                              c.rateLabel,
+                              style: const TextStyle(
+                                color: MacDesktopPalette.emerald,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
               ],
             ),
           ),
         ],
       ),
-    );
-  }
-}
-
-class _KvRow extends StatelessWidget {
-  const _KvRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      spacing: 8,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            color: MacDesktopPalette.textSecondary,
-            fontSize: 11.5,
-          ),
-        ),
-        Flexible(
-          child: Text(
-            value,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontFamily: MacDesktopPalette.monoFont,
-              fontFeatures: MacDesktopPalette.tabularNums,
-              color: MacDesktopPalette.textPrimary,
-              fontSize: 11.5,
-            ),
-          ),
-        ),
-      ],
     );
   }
 }
@@ -531,12 +747,12 @@ class _CompactCheckTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (String badge, Color col) = switch (item.state) {
-      ProtocolCheckState.untested => ('未检测', MacDesktopPalette.textMuted),
+      ProtocolCheckState.untested => ('待启用', MacDesktopPalette.textMuted),
       ProtocolCheckState.protectedBlock => (
           '阻断保护',
           MacDesktopPalette.accentSky,
         ),
-      ProtocolCheckState.passed => ('已通过', MacDesktopPalette.emerald),
+      ProtocolCheckState.passed => ('已接管', MacDesktopPalette.emerald),
       ProtocolCheckState.failed => ('异常', MacDesktopPalette.crimson),
     };
 

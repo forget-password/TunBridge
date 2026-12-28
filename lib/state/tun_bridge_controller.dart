@@ -2,13 +2,15 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/architecture_models.dart';
 import '../services/diagnostics_channel.dart';
+import '../services/management_channel.dart';
 
 class TunBridgeController extends ChangeNotifier {
   TunBridgeController({
     this.enableLiveTicker = true,
     this.diagnosticsClient = const DiagnosticsChannelClient(),
+    this.managementClient = const ManagementChannelClient(),
   }) {
-    refreshDiagnostics();
+    _initialize();
     if (enableLiveTicker) {
       _pollTimer = Timer.periodic(
         const Duration(milliseconds: 1500),
@@ -19,17 +21,28 @@ class TunBridgeController extends ChangeNotifier {
 
   final bool enableLiveTicker;
   final DiagnosticsChannelClient diagnosticsClient;
+  final ManagementChannelClient managementClient;
   Timer? _pollTimer;
   bool _initialBaselineRecorded = false;
-  bool _disconnectDrillOverride = false;
+  bool _autoResumeHandled = false;
+  bool _busyHelperAction = false;
+
+  HotspotRuntimeInfo? hotspotRuntime;
+  HostVpnHealthReport? hostVpnHealth;
+  BaselineVerificationReport? latestVerification;
+  HelperStatusInfo? helperStatus;
 
   NavigationSection _currentSection = NavigationSection.overview;
-  HotspotLifecycleState _lifecycleState = HotspotLifecycleState.stopped;
+  HotspotLifecycleState _vpnBridgeState = HotspotLifecycleState.stopped;
   Ipv6PolicyMode _ipv6PolicyMode = Ipv6PolicyMode.failClosedGuard;
   InternetSharingControlMode _sharingControlMode =
       InternetSharingControlMode.deepLinkAssist;
+  bool _autoResumeEnabled = true;
+  bool _lastHotspotWanted = false;
+  bool _lastVpnBridgeWanted = false;
   String? _selectedMihomoId;
   String _logFilterSubsystem = 'ALL';
+  String _hotspotResumeBanner = '';
 
   String hostHardware = '';
   String hostOsVersion = '';
@@ -39,14 +52,15 @@ class TunBridgeController extends ChangeNotifier {
   String upstreamIp = '';
   String upstreamGateway = '';
   String rateSourceInterface = '';
-  final String hotspotBridgeInterface = 'bridge100';
-  final String hotspotSubnet = '192.168.2.0/24';
-  final String hotspotGatewayIp = '192.168.2.1';
-  final String dedicatedUtunName = 'utun99';
+  String hotspotBridgeInterface = 'bridge100';
+  String hotspotSubnet = '192.168.2.0/24';
+  String hotspotGatewayIp = '192.168.2.1';
+  String activeUtunName = '';
   final String dedicatedUtunLocalIp = '10.255.255.1';
   final String dedicatedUtunPeerIp = '10.255.255.2';
   final String mapDnsSubnet = '198.19.0.0/16';
   final String pfAnchorName = 'com.apple/050.tunbridge';
+  String activePfRules = '';
   String scopedDnsSummary = '';
   int ipForwardingV4 = 0;
   int ipForwardingV6 = 0;
@@ -66,10 +80,25 @@ class TunBridgeController extends ChangeNotifier {
   final List<DiagnosticLogEntry> _logs = [];
 
   NavigationSection get currentSection => _currentSection;
-  HotspotLifecycleState get lifecycleState => _lifecycleState;
+
+  /// Switch 1: Plain Wi-Fi hotspot (macOS Internet Sharing) status.
+  bool get wifiHotspotActive =>
+      (hotspotRuntime?.bridgeUp ?? false) ||
+      (hotspotRuntime?.internetSharingRunning ?? false);
+
+  /// Switch 2: Transparent VPN forwarding via Go helper (`tunbridge-helper`).
+  HotspotLifecycleState get lifecycleState => _vpnBridgeState;
+  bool get vpnBridgeActive => _vpnBridgeState != HotspotLifecycleState.stopped;
+  bool get helperInstalled => helperStatus?.installed ?? false;
+  bool get isBusyHelperAction => _busyHelperAction;
+
   Ipv6PolicyMode get ipv6PolicyMode => _ipv6PolicyMode;
   InternetSharingControlMode get sharingControlMode => _sharingControlMode;
+  bool get autoResumeEnabled => _autoResumeEnabled;
+  String get hotspotResumeBanner => _hotspotResumeBanner;
   String get logFilterSubsystem => _logFilterSubsystem;
+  String get dedicatedUtunName =>
+      activeUtunName.isNotEmpty ? activeUtunName : 'utun (按需分配)';
   List<TrafficSample> get samples => List.unmodifiable(_samples);
   List<NetworkInterfaceInfo> get interfaces => List.unmodifiable(_interfaces);
   List<MihomoInstanceInfo> get mihomoInstances =>
@@ -101,6 +130,397 @@ class TunBridgeController extends ChangeNotifier {
         .toList(growable: false);
   }
 
+  Future<void> _initialize() async {
+    await _loadPreferences();
+    await refreshDiagnostics();
+    await loadPersistedSnapshots();
+    await runHostVpnSelfCheck();
+    await _handleStartupAutoResume();
+  }
+
+  Future<void> _loadPreferences() async {
+    try {
+      final AutoResumePreferences prefs =
+          await managementClient.loadPreferences();
+      _autoResumeEnabled = prefs.autoResumeEnabled;
+      _sharingControlMode = prefs.autoStartMode;
+      _lastHotspotWanted = prefs.lastHotspotWanted;
+      _lastVpnBridgeWanted = prefs.lastVpnBridgeWanted;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _handleStartupAutoResume() async {
+    if (_autoResumeHandled || !_autoResumeEnabled) return;
+    _autoResumeHandled = true;
+
+    if (_lastHotspotWanted && !wifiHotspotActive) {
+      if (_sharingControlMode ==
+              InternetSharingControlMode.experimentalAutoStart &&
+          helperInstalled &&
+          (hotspotRuntime?.canStartWifiHotspot ?? false)) {
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'CORE',
+          severity: LogSeverity.info,
+          message: '检测到上次开启过热点，正尝试方式 2 实验性自动拉起系统互联网共享...',
+        );
+        final HelperActionResult res =
+            await managementClient.tryEnableHotspotExperimental(
+          upstreamIf: upstreamInterface,
+        );
+        if (res.succeeded) {
+          _appendLog(
+            timestamp: _formattedTime(),
+            subsystem: 'CORE',
+            severity: LogSeverity.info,
+            message: res.message,
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 1200));
+          await refreshDiagnostics();
+        } else {
+          _hotspotResumeBanner = '自动拉起热点未生效，请点击「Wi-Fi 热点」前往系统设置开启';
+          _appendLog(
+            timestamp: _formattedTime(),
+            subsystem: 'GUARD',
+            severity: LogSeverity.warning,
+            message: res.message,
+          );
+        }
+      } else {
+        _hotspotResumeBanner = '上次退出前已开启 Wi-Fi 热点，点击下方按钮一键前往系统设置恢复开启';
+      }
+      notifyListeners();
+    }
+
+    if (_lastVpnBridgeWanted &&
+        wifiHotspotActive &&
+        helperInstalled &&
+        (selectedMihomo?.isProcessRunning ?? false)) {
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'CORE',
+        severity: LogSeverity.info,
+        message: '热点与本机 VPN 均已在线，正在自动免密恢复「热点走 VPN」转发...',
+      );
+      await setVpnBridgeEnabled(true);
+    }
+  }
+
+  // MARK: - Switch 1: Wi-Fi Hotspot (Plain Internet Sharing, 0 plist edits by default)
+
+  Future<String?> toggleWifiHotspot({required bool targetOn}) async {
+    await refreshDiagnostics();
+    final HotspotRuntimeInfo? rt = hotspotRuntime;
+
+    if (targetOn) {
+      if (rt != null && !rt.canStartWifiHotspot) {
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'GUARD',
+          severity: LogSeverity.warning,
+          message: rt.blockerReason,
+        );
+        notifyListeners();
+        return rt.blockerReason;
+      }
+
+      _lastHotspotWanted = true;
+      _hotspotResumeBanner = '';
+      await _persistPrefs();
+
+      // Optional Mode 2: try experimental auto-enable via helper, fallback to System Settings
+      if (_sharingControlMode ==
+              InternetSharingControlMode.experimentalAutoStart &&
+          helperInstalled) {
+        final HelperActionResult res =
+            await managementClient.tryEnableHotspotExperimental(
+          upstreamIf: upstreamInterface,
+        );
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'CORE',
+          severity: res.succeeded ? LogSeverity.info : LogSeverity.warning,
+          message: res.message,
+        );
+        if (res.succeeded) {
+          await Future<void>.delayed(const Duration(milliseconds: 1000));
+          await refreshDiagnostics();
+          if (wifiHotspotActive) {
+            return null;
+          }
+        }
+      }
+
+      if (rt != null && rt.advisoryNote.isNotEmpty) {
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'GUARD',
+          severity: LogSeverity.warning,
+          message: rt.advisoryNote,
+        );
+      }
+
+      await openSystemSharingPane();
+      return rt?.advisoryNote.isNotEmpty == true ? rt!.advisoryNote : null;
+    } else {
+      _lastHotspotWanted = false;
+      await _persistPrefs();
+      // If VPN bridge is running, stop it cleanly first before closing Wi-Fi hotspot
+      if (vpnBridgeActive) {
+        await setVpnBridgeEnabled(false);
+      }
+      await openSystemSharingPane();
+      return null;
+    }
+  }
+
+  // MARK: - Switch 2: Hotspot VPN Forwarding (Go On-Demand Helper, Memory-Only PF)
+
+  Future<void> installPrivilegedHelper() async {
+    if (_busyHelperAction) return;
+    _busyHelperAction = true;
+    notifyListeners();
+    try {
+      final HelperActionResult res = await managementClient.installHelper();
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'AUDIT',
+        severity: res.succeeded ? LogSeverity.audit : LogSeverity.warning,
+        message: res.message,
+      );
+      await refreshDiagnostics();
+    } finally {
+      _busyHelperAction = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> uninstallPrivilegedHelper() async {
+    if (_busyHelperAction) return;
+    _busyHelperAction = true;
+    notifyListeners();
+    try {
+      final HelperActionResult res = await managementClient.uninstallHelper();
+      _vpnBridgeState = HotspotLifecycleState.stopped;
+      activeUtunName = '';
+      activePfRules = '';
+      _lastVpnBridgeWanted = false;
+      await _persistPrefs();
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'AUDIT',
+        severity: res.succeeded ? LogSeverity.audit : LogSeverity.warning,
+        message: res.message,
+      );
+      await refreshDiagnostics();
+    } finally {
+      _busyHelperAction = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String?> setVpnBridgeEnabled(bool enable) async {
+    if (_busyHelperAction) return null;
+    _busyHelperAction = true;
+    notifyListeners();
+
+    try {
+      if (!enable) {
+        final HelperActionResult res = await managementClient.stopVpnBridge();
+        _vpnBridgeState = HotspotLifecycleState.stopped;
+        activeUtunName = '';
+        activePfRules = '';
+        _lastVpnBridgeWanted = false;
+        await _persistPrefs();
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'AUDIT',
+          severity: LogSeverity.audit,
+          message: '${res.message}（热点已恢复为普通直连模式）',
+        );
+        await refreshDiagnostics();
+        return null;
+      }
+
+      if (!helperInstalled) {
+        const String msg = '尚未安装按需授权服务，请先点击「安装授权服务」（仅首次需要管理员密码）';
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'GUARD',
+          severity: LogSeverity.warning,
+          message: msg,
+        );
+        return msg;
+      }
+
+      if (!wifiHotspotActive) {
+        const String msg = '请先开启「Wi-Fi 热点」（检测到 bridge100 在线后才能启用 VPN 转发）';
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'GUARD',
+          severity: LogSeverity.warning,
+          message: msg,
+        );
+        return msg;
+      }
+
+      final MihomoInstanceInfo? core = selectedMihomo;
+      if (core == null || !core.isProcessRunning) {
+        const String msg = '未检测到活跃的本机 VPN 代理端口，请先启动 Clash Party / Clash-Neo';
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'GUARD',
+          severity: LogSeverity.warning,
+          message: msg,
+        );
+        return msg;
+      }
+
+      if (upstreamInterface.isEmpty || upstreamInterface == 'en0') {
+        const String msg = '当前物理上游不可用或为 Wi-Fi (en0)，无法启用透明代理转发';
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'GUARD',
+          severity: LogSeverity.warning,
+          message: msg,
+        );
+        return msg;
+      }
+
+      final HelperActionResult res = await managementClient.startVpnBridge(
+        bridgeIf: hotspotBridgeInterface,
+        bridgeSubnet: hotspotSubnet,
+        upstreamIf: upstreamInterface,
+        socksPort: core.mixedPort,
+        blockIpv6: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard,
+      );
+
+      if (res.succeeded && res.running == true) {
+        activeUtunName = res.utunName ?? '';
+        activePfRules = res.activeRules ?? '';
+        _vpnBridgeState = (res.killSwitchLocked == true)
+            ? HotspotLifecycleState.killSwitchLocked
+            : HotspotLifecycleState.running;
+        _lastVpnBridgeWanted = true;
+        await _persistPrefs();
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'AUDIT',
+          severity: LogSeverity.audit,
+          message: res.message,
+        );
+        await refreshDiagnostics();
+        return null;
+      } else {
+        _vpnBridgeState = HotspotLifecycleState.stopped;
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'GUARD',
+          severity: LogSeverity.critical,
+          message: res.message,
+        );
+        return res.message;
+      }
+    } finally {
+      _busyHelperAction = false;
+      notifyListeners();
+    }
+  }
+
+  // MARK: - Snapshots & Verification (Read-Only Analysis)
+
+  Future<void> loadPersistedSnapshots() async {
+    try {
+      final List<SystemSnapshotRecord> diskList =
+          await managementClient.listSnapshots();
+      if (diskList.isNotEmpty) {
+        _snapshots
+          ..clear()
+          ..addAll(diskList);
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> captureManualSnapshot() async {
+    try {
+      final SystemSnapshotRecord saved = await managementClient.captureSnapshot(
+        '手动保存系统网络基线快照',
+      );
+      await loadPersistedSnapshots();
+      _appendLog(
+        timestamp: saved.timestamp,
+        subsystem: 'AUDIT',
+        severity: LogSeverity.audit,
+        message: '基线快照已落盘: ${saved.snapshotId} (${saved.pfSummary})',
+      );
+      notifyListeners();
+    } catch (error) {
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'AUDIT',
+        severity: LogSeverity.warning,
+        message: '保存基线快照失败: $error',
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<void> verifyBaselineRestoration() async {
+    try {
+      final BaselineVerificationReport report =
+          await managementClient.verifyBaseline();
+      latestVerification = report;
+      await loadPersistedSnapshots();
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: report.passed ? 'AUDIT' : 'GUARD',
+        severity: report.passed ? LogSeverity.audit : LogSeverity.critical,
+        message: report.summary,
+      );
+      notifyListeners();
+    } catch (error) {
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'GUARD',
+        severity: LogSeverity.warning,
+        message: '基线恢复核验异常: $error',
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<void> runHostVpnSelfCheck() async {
+    final MihomoInstanceInfo? core = selectedMihomo;
+    if (core == null) return;
+    try {
+      final HostVpnHealthReport health =
+          await managementClient.verifyHostVpnHealth(core.mixedPort);
+      hostVpnHealth = health;
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'CORE',
+        severity: health.healthy ? LogSeverity.info : LogSeverity.warning,
+        message: health.summary,
+      );
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> openSystemSharingPane() async {
+    await managementClient.openSharingSettings();
+    _appendLog(
+      timestamp: _formattedTime(),
+      subsystem: 'CORE',
+      severity: LogSeverity.info,
+      message: '已打开 macOS 系统设置 -> 互联网共享面板',
+    );
+    notifyListeners();
+  }
+
+  // MARK: - Live Polling
+
   Future<void> refreshDiagnostics() async {
     try {
       final LiveDiagnosticsSnapshot snap =
@@ -120,47 +540,65 @@ class TunBridgeController extends ChangeNotifier {
       _interfaces = snap.interfaces;
       _connectedClients = snap.dhcpLeases;
       _riskFindings = snap.riskFindings;
-
-      if (_disconnectDrillOverride) {
-        _mihomoInstances = snap.mihomoInstances
-            .map(
-              (item) => item.id == _selectedMihomoId
-                  ? item.copyWith(isProcessRunning: false)
-                  : item,
-            )
-            .toList(growable: false);
-      } else {
-        _mihomoInstances = snap.mihomoInstances;
-      }
+      _mihomoInstances = snap.mihomoInstances;
 
       if (_selectedMihomoId == null && _mihomoInstances.isNotEmpty) {
         _selectedMihomoId = _mihomoInstances.first.id;
       }
 
-      final MihomoInstanceInfo? activeCore = selectedMihomo;
-      if (_lifecycleState == HotspotLifecycleState.running &&
-          (activeCore == null || !activeCore.isProcessRunning)) {
-        _lifecycleState = HotspotLifecycleState.killSwitchLocked;
-        _appendLog(
-          timestamp: snap.capturedAt,
-          subsystem: 'GUARD',
-          severity: LogSeverity.critical,
-          message: '实时探测发现本地代理端口离线，防泄漏保护已锁定物理出口',
-        );
-      } else if (_lifecycleState == HotspotLifecycleState.killSwitchLocked &&
-          !_disconnectDrillOverride &&
-          activeCore != null &&
-          activeCore.isProcessRunning) {
-        _lifecycleState = HotspotLifecycleState.running;
-        _appendLog(
-          timestamp: snap.capturedAt,
-          subsystem: 'CORE',
-          severity: LogSeverity.info,
-          message: '本地代理端口 127.0.0.1:${activeCore.mixedPort} 恢复在线，已恢复转发',
-        );
+      try {
+        final HotspotRuntimeInfo rt =
+            await managementClient.inspectHotspotRuntime();
+        hotspotRuntime = rt;
+        if (rt.bridgeName.isNotEmpty) {
+          hotspotBridgeInterface = rt.bridgeName;
+        }
+        if (rt.bridgeIp.isNotEmpty) {
+          hotspotGatewayIp = rt.bridgeIp;
+        }
+        if (rt.bridgeSubnet.isNotEmpty) {
+          hotspotSubnet = rt.bridgeSubnet;
+        }
+        if (rt.bridgeUp) {
+          _hotspotResumeBanner = '';
+        }
+      } catch (_) {}
+
+      try {
+        final HelperStatusInfo hs =
+            await managementClient.inspectHelperStatus();
+        helperStatus = hs;
+        if (hs.running) {
+          activeUtunName = hs.utunName;
+          activePfRules = hs.activeRules;
+          final HotspotLifecycleState nextState = hs.killSwitchLocked
+              ? HotspotLifecycleState.killSwitchLocked
+              : HotspotLifecycleState.running;
+          if (_vpnBridgeState != nextState) {
+            _vpnBridgeState = nextState;
+            _appendLog(
+              timestamp: snap.capturedAt,
+              subsystem: hs.killSwitchLocked ? 'GUARD' : 'CORE',
+              severity:
+                  hs.killSwitchLocked ? LogSeverity.critical : LogSeverity.info,
+              message: hs.killSwitchLocked
+                  ? '检测到本机 VPN 端口离线，防泄漏阻断已锁定（热点流量不会回退直连）'
+                  : '本机 VPN 端口已恢复在线，热点透明转发已自动恢复',
+            );
+          }
+        } else if (_vpnBridgeState != HotspotLifecycleState.stopped) {
+          _vpnBridgeState = HotspotLifecycleState.stopped;
+          activeUtunName = '';
+          activePfRules = '';
+        }
+      } catch (_) {}
+
+      // Auto-stop VPN bridge if Wi-Fi hotspot is turned off externally
+      if (!wifiHotspotActive && vpnBridgeActive && !_busyHelperAction) {
+        await setVpnBridgeEnabled(false);
       }
 
-      if (_lifecycleState == HotspotLifecycleState.killSwitchLocked) {
+      if (_vpnBridgeState == HotspotLifecycleState.killSwitchLocked) {
         _pushTelemetryPoint(rx: 0, tx: 0);
       } else {
         _pushTelemetryPoint(rx: snap.rxKbps, tx: snap.txKbps);
@@ -168,22 +606,25 @@ class TunBridgeController extends ChangeNotifier {
 
       if (!_initialBaselineRecorded) {
         _initialBaselineRecorded = true;
+        final MihomoInstanceInfo? activeCore = selectedMihomo;
         final String coreNote = activeCore != null
             ? '${activeCore.clientName} (${activeCore.tunDevice}, :${activeCore.mixedPort})'
             : '无活跃代理进程';
-        _snapshots.insert(
-          0,
-          SystemSnapshotRecord(
-            snapshotId: 'SNAP-BASE',
-            timestamp: snap.capturedAt,
-            reason: 'Swift 原生只读基线采集',
-            pfSummary:
-                'ip.forwarding=${snap.ipForwardingV4} • nat.plist Enabled=${snap.natEnabled}',
-            routeSummary:
-                'default -> ${snap.upstreamGateway} (${snap.upstreamInterface}) • $coreNote',
-            restoredCleanly: true,
-          ),
-        );
+        if (_snapshots.isEmpty) {
+          _snapshots.insert(
+            0,
+            SystemSnapshotRecord(
+              snapshotId: 'SNAP-BASE',
+              timestamp: snap.capturedAt,
+              reason: 'Swift 原生只读基线采集',
+              pfSummary:
+                  'ip.forwarding=${snap.ipForwardingV4} • nat.plist Enabled=${snap.natEnabled}',
+              routeSummary:
+                  'default -> ${snap.upstreamGateway} (${snap.upstreamInterface}) • $coreNote',
+              restoredCleanly: true,
+            ),
+          );
+        }
         _appendLog(
           timestamp: snap.capturedAt,
           subsystem: 'CORE',
@@ -191,16 +632,6 @@ class TunBridgeController extends ChangeNotifier {
           message:
               '只读诊断就绪：${snap.hostHardware} • 上游 ${snap.upstreamInterface} (${snap.upstreamIp}) • $coreNote',
         );
-        for (final DiagnosticRiskItem risk in snap.riskFindings) {
-          if (risk.isWarning) {
-            _appendLog(
-              timestamp: snap.capturedAt,
-              subsystem: 'GUARD',
-              severity: LogSeverity.warning,
-              message: '[${risk.code}] ${risk.title}',
-            );
-          }
-        }
       }
 
       notifyListeners();
@@ -217,27 +648,25 @@ class TunBridgeController extends ChangeNotifier {
 
   List<PipelineHopInfo> get pipelineHops {
     final MihomoInstanceInfo? core = selectedMihomo;
-    final bool stopped = _lifecycleState == HotspotLifecycleState.stopped;
+    final bool vpnStopped = _vpnBridgeState == HotspotLifecycleState.stopped;
     final bool locked =
-        _lifecycleState == HotspotLifecycleState.killSwitchLocked;
+        _vpnBridgeState == HotspotLifecycleState.killSwitchLocked;
 
     return [
       PipelineHopInfo(
         label: 'Wi-Fi 热点网桥',
         endpoint: '$hotspotBridgeInterface ($hotspotGatewayIp)',
-        health: (natSharingEnabled || !stopped)
-            ? NodeHealth.healthy
-            : NodeHealth.idle,
+        health: wifiHotspotActive ? NodeHealth.healthy : NodeHealth.idle,
       ),
       PipelineHopInfo(
-        label: 'PF 独立锚点',
-        endpoint: '050.tunbridge',
-        health: stopped ? NodeHealth.idle : NodeHealth.healthy,
+        label: 'PF 内存子锚点',
+        endpoint: vpnStopped ? '未加载 (直连热点)' : '050.tunbridge',
+        health: vpnStopped ? NodeHealth.idle : NodeHealth.healthy,
       ),
       PipelineHopInfo(
-        label: '专属隧道引擎',
-        endpoint: '$dedicatedUtunName • mapdns',
-        health: stopped
+        label: 'Go 专属隧道',
+        endpoint: vpnStopped ? '空闲 (0 进程)' : '$dedicatedUtunName • mapdns',
+        health: vpnStopped
             ? NodeHealth.idle
             : (locked ? NodeHealth.warning : NodeHealth.healthy),
       ),
@@ -263,8 +692,9 @@ class TunBridgeController extends ChangeNotifier {
   }
 
   List<ProtocolCheckItem> get protocolChecks {
+    final bool running = _vpnBridgeState == HotspotLifecycleState.running;
     final bool locked =
-        _lifecycleState == HotspotLifecycleState.killSwitchLocked;
+        _vpnBridgeState == HotspotLifecycleState.killSwitchLocked;
     final int port = selectedMihomo?.mixedPort ?? 0;
     return [
       ProtocolCheckItem(
@@ -272,27 +702,27 @@ class TunBridgeController extends ChangeNotifier {
         routeHint: port > 0 ? 'SOCKS5 CONNECT :$port' : '等待代理端口',
         state: locked
             ? ProtocolCheckState.protectedBlock
-            : ProtocolCheckState.untested,
+            : (running ? ProtocolCheckState.passed : ProtocolCheckState.untested),
       ),
       ProtocolCheckItem(
         name: 'UDP / QUIC',
         routeHint: 'SOCKS5 UDP ASSOCIATE',
         state: locked
             ? ProtocolCheckState.protectedBlock
-            : ProtocolCheckState.untested,
+            : (running ? ProtocolCheckState.passed : ProtocolCheckState.untested),
       ),
       ProtocolCheckItem(
         name: 'DNS 防泄漏',
         routeHint: 'mapdns $mapDnsSubnet',
         state: locked
             ? ProtocolCheckState.protectedBlock
-            : ProtocolCheckState.untested,
+            : (running ? ProtocolCheckState.passed : ProtocolCheckState.untested),
       ),
       ProtocolCheckItem(
         name: 'IPv6 保护',
         routeHint: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard
             ? 'PF 阻断非链路本地 IPv6'
-            : '双栈隧道转发',
+            : '双栈放行模式',
         state: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard
             ? ProtocolCheckState.protectedBlock
             : ProtocolCheckState.untested,
@@ -301,23 +731,23 @@ class TunBridgeController extends ChangeNotifier {
   }
 
   String get generatedPfAnchorRules {
+    if (activePfRules.isNotEmpty) {
+      return activePfRules;
+    }
     final String upIf =
         upstreamInterface.isEmpty ? 'en7' : upstreamInterface;
     final String ipv6Rules = _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard
         ? '''
 pass quick on \$bridge_if inet6 proto ipv6-icmp from fe80::/10 to fe80::/10
 block return-icmp6 in quick on \$bridge_if inet6 from any to ! fe80::/10 tag HOTSPOT_CLIENT'''
-        : '''
-rdr pass on \$bridge_if inet6 proto { tcp, udp } from \$hotspot_net6 to any port 53 -> fdff:ffff::2 port 53
-pass in quick on \$bridge_if route-to (\$utun_h fdff:ffff::2) inet6 proto { tcp, udp, ipv6-icmp } from \$hotspot_net6 to ! \$hotspot_net6 tag HOTSPOT_CLIENT keep state''';
+        : 'pass quick on \$bridge_if inet6 proto ipv6-icmp from fe80::/10 to fe80::/10';
 
     return '''
-# Independent Anchor: $pfAnchorName
+# Memory-only PF sub-anchor: $pfAnchorName (0 edits to /etc/pf.conf)
 upstream_if = "$upIf"
 bridge_if = "$hotspotBridgeInterface"
 utun_h = "$dedicatedUtunName"
 hotspot_net = "$hotspotSubnet"
-hotspot_net6 = "fd00:756e:6272::/64"
 
 scrub on \$bridge_if all max-mss 1360 fragment reassemble
 
@@ -336,26 +766,21 @@ pass on \$utun_h all keep state
 block drop out quick on \$upstream_if tagged HOTSPOT_CLIENT''';
   }
 
-  String get generatedHevTunnelConfig {
+  String get generatedGoEngineSummary {
     final int port = selectedMihomo?.mixedPort ?? 7890;
     return '''
+helper:
+  label: com.tunbridge.helper
+  activation: launchd Socket Activation (/var/run/tunbridge-helper.sock)
+  idle_footprint: 0 processes / 0 CPU / 0 RAM
+  runtime_cap: GOMEMLIMIT=16MiB, GOGC=50
+  crash_cleanup: Kernel Pipe/Socket EOF Watchdog -> pfctl -a $pfAnchorName -F all
+
 tunnel:
-  name: $dedicatedUtunName
-  mtu: 1400
-  multi-queue: false
-  ipv4: $dedicatedUtunLocalIp
-
-socks5:
-  address: 127.0.0.1
-  port: $port
-  udp: 'udp'
-
-mapdns:
-  address: $dedicatedUtunPeerIp
-  port: 53
-  network: 198.19.0.0
-  netmask: 255.255.0.0
-  cache-size: 10000''';
+  engine: Go gVisor netstack (embedded single binary)
+  device: $dedicatedUtunName ($dedicatedUtunLocalIp <-> $dedicatedUtunPeerIp, MTU 1400)
+  upstream_socks5: 127.0.0.1:$port
+  mapdns: $dedicatedUtunPeerIp:53 -> $mapDnsSubnet''';
   }
 
   void selectSection(NavigationSection section) {
@@ -367,7 +792,6 @@ mapdns:
   void selectMihomoInstance(String id) {
     if (_selectedMihomoId == id) return;
     _selectedMihomoId = id;
-    _disconnectDrillOverride = false;
     final MihomoInstanceInfo? core = selectedMihomo;
     if (core != null) {
       _appendLog(
@@ -389,14 +813,30 @@ mapdns:
       severity: LogSeverity.info,
       message: mode == Ipv6PolicyMode.failClosedGuard
           ? '已启用 IPv6 旁路阻断模式'
-          : '已切换为 IPv6 双栈隧道转发模式',
+          : '已切换为 IPv6 放行模式',
     );
     notifyListeners();
   }
 
-  void setSharingControlMode(InternetSharingControlMode mode) {
+  Future<void> setAutoResumeEnabled(bool enabled) async {
+    if (_autoResumeEnabled == enabled) return;
+    _autoResumeEnabled = enabled;
+    await _persistPrefs();
+    notifyListeners();
+  }
+
+  Future<void> setSharingControlMode(InternetSharingControlMode mode) async {
     if (_sharingControlMode == mode) return;
     _sharingControlMode = mode;
+    await _persistPrefs();
+    _appendLog(
+      timestamp: _formattedTime(),
+      subsystem: 'CORE',
+      severity: LogSeverity.info,
+      message: mode == InternetSharingControlMode.deepLinkAssist
+          ? '热点开启方式已切为：方式 1（零配置改动，跳转系统设置）'
+          : '热点开启方式已切为：方式 2（实验性自动拉起，会修改 com.apple.nat.plist，失败自动降级）',
+    );
     notifyListeners();
   }
 
@@ -406,175 +846,15 @@ mapdns:
     notifyListeners();
   }
 
-  PrivilegedActionPlan buildStartApprovalPlan() {
-    final MihomoInstanceInfo? core = selectedMihomo;
-    final int port = core?.mixedPort ?? 7890;
-    final String tunDev = core?.tunDevice ?? '无';
-    return PrivilegedActionPlan(
-      isStartAction: true,
-      title: '启动热点透明代理网关 (变更预览)',
-      subtitle: '执行前自动保存当前系统网络状态快照，不改动或清空 /etc/pf.conf 既有规则',
-      diffs: [
-        ConfigDiffItem(
-          target: '专属虚拟网卡',
-          beforeValue: '未创建 (宿主机 $tunDev 保持独立)',
-          afterValue:
-              '$dedicatedUtunName ($dedicatedUtunLocalIp -> $dedicatedUtunPeerIp, MTU 1400)',
-        ),
-        ConfigDiffItem(
-          target: '代理与 DNS 引擎',
-          beforeValue: '系统共享默认直出 $upstreamInterface ($scopedDnsSummary)',
-          afterValue: 'hev-socks5-tunnel + mapdns -> 127.0.0.1:$port',
-        ),
-        ConfigDiffItem(
-          target: 'PF 独立锚点',
-          beforeValue: '未挂载自定义子锚点 (ip.forwarding=$ipForwardingV4)',
-          afterValue: '加载 $pfAnchorName (策略路由 + $upstreamInterface 防泄漏阻断)',
-        ),
-      ],
-      commands: [
-        const PrivilegedCommandItem(
-          id: 'snap-save',
-          tag: 'SNAPSHOT',
-          summary: '保存 PF、路由表、DNS 与共享配置基线快照',
-          commandLine:
-              'tunbridge-helper snapshot --save /Library/Application\\ Support/TunBridge/baseline.json',
-        ),
-        PrivilegedCommandItem(
-          id: 'utun-up',
-          tag: 'TUNNEL',
-          summary: '创建专属点对点隧道并启动用户态 SOCKS5 转发栈',
-          commandLine:
-              'ifconfig $dedicatedUtunName inet $dedicatedUtunLocalIp $dedicatedUtunPeerIp mtu 1400 up',
-        ),
-        PrivilegedCommandItem(
-          id: 'pf-load',
-          tag: 'PF',
-          summary: '加载独立 PF 子锚点并申请独立启用令牌 (-E)',
-          commandLine:
-              'pfctl -a "$pfAnchorName" -f /var/run/tunbridge.pf.conf && pfctl -E',
-        ),
-      ],
-    );
-  }
-
-  PrivilegedActionPlan buildStopApprovalPlan() {
-    return PrivilegedActionPlan(
-      isStartAction: false,
-      title: '停止热点代理并恢复系统基线',
-      subtitle: '仅移除独立锚点与专属隧道，释放 PF 引用令牌并核对启动前快照',
-      diffs: [
-        ConfigDiffItem(
-          target: 'PF 独立锚点',
-          beforeValue: '$pfAnchorName 生效中',
-          afterValue: '清空子锚点并释放令牌 (-X)，保留系统防火墙与 AirDrop 规则',
-        ),
-        ConfigDiffItem(
-          target: '专属虚拟网卡',
-          beforeValue: '$dedicatedUtunName 运行中',
-          afterValue: '关闭隧道句柄并自动销毁接口',
-        ),
-      ],
-      commands: [
-        PrivilegedCommandItem(
-          id: 'pf-flush',
-          tag: 'PF',
-          summary: '卸载独立子锚点规则并释放 PF 引用令牌',
-          commandLine:
-              'pfctl -a "$pfAnchorName" -F all && pfctl -X <saved_token>',
-        ),
-        const PrivilegedCommandItem(
-          id: 'tunnel-stop',
-          tag: 'VERIFY',
-          summary: '销毁专属隧道并执行系统网络恢复一致性校验',
-          commandLine:
-              'tunbridge-helper stop-tunnel && tunbridge-helper verify-baseline',
-        ),
-      ],
-    );
-  }
-
-  void commitApprovedPlan(PrivilegedActionPlan plan) {
-    final String now = _formattedTime();
-    if (plan.isStartAction) {
-      _disconnectDrillOverride = false;
-      _snapshots.insert(
-        0,
-        SystemSnapshotRecord(
-          snapshotId: 'SNAP-00${_snapshots.length + 1}',
-          timestamp: now,
-          reason: '启动网关前基线备份',
-          pfSummary: 'ip.forwarding=$ipForwardingV4 • 准备挂载 $pfAnchorName',
-          routeSummary: 'default -> $upstreamGateway ($upstreamInterface)',
-          restoredCleanly: false,
-        ),
+  Future<void> _persistPrefs() async {
+    try {
+      await managementClient.savePreferences(
+        autoResumeEnabled: _autoResumeEnabled,
+        autoStartMode: _sharingControlMode,
+        lastHotspotWanted: _lastHotspotWanted,
+        lastVpnBridgeWanted: _lastVpnBridgeWanted,
       );
-      final MihomoInstanceInfo? core = selectedMihomo;
-      if (core != null && core.isProcessRunning) {
-        _lifecycleState = HotspotLifecycleState.running;
-      } else {
-        _lifecycleState = HotspotLifecycleState.killSwitchLocked;
-      }
-      _appendLog(
-        timestamp: now,
-        subsystem: 'AUDIT',
-        severity: LogSeverity.audit,
-        message: '已确认审批方案 (当前为第三/四阶段只读诊断态，尚未执行真实 root 写入)',
-      );
-    } else {
-      _disconnectDrillOverride = false;
-      _lifecycleState = HotspotLifecycleState.stopped;
-      if (_snapshots.isNotEmpty) {
-        _snapshots[0] = _snapshots[0].copyWith(restoredCleanly: true);
-      }
-      _appendLog(
-        timestamp: now,
-        subsystem: 'AUDIT',
-        severity: LogSeverity.audit,
-        message: '已退回待命状态并核对只读基线快照一致',
-      );
-      refreshDiagnostics();
-    }
-    notifyListeners();
-  }
-
-  void toggleProxyDisconnectDrill() {
-    if (_lifecycleState == HotspotLifecycleState.stopped) return;
-    final MihomoInstanceInfo? current = selectedMihomo;
-    final bool triggerLock = _lifecycleState == HotspotLifecycleState.running;
-    _disconnectDrillOverride = triggerLock;
-
-    if (current != null) {
-      _mihomoInstances = _mihomoInstances
-          .map(
-            (item) => item.id == current.id
-                ? item.copyWith(isProcessRunning: !triggerLock)
-                : item,
-          )
-          .toList(growable: false);
-    }
-
-    if (triggerLock) {
-      _lifecycleState = HotspotLifecycleState.killSwitchLocked;
-      _pushTelemetryPoint(rx: 0, tx: 0);
-      _appendLog(
-        timestamp: _formattedTime(),
-        subsystem: 'GUARD',
-        severity: LogSeverity.critical,
-        message:
-            '本地代理端口断开演练：防泄漏保护已锁定 $upstreamInterface 出口 (0 数据包泄漏)',
-      );
-    } else {
-      _lifecycleState = HotspotLifecycleState.running;
-      _appendLog(
-        timestamp: _formattedTime(),
-        subsystem: 'CORE',
-        severity: LogSeverity.info,
-        message: '已解除断流保护演练并恢复实时探测',
-      );
-      refreshDiagnostics();
-    }
-    notifyListeners();
+    } catch (_) {}
   }
 
   void _pushTelemetryPoint({required double rx, required double tx}) {

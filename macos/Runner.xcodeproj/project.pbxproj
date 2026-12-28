@@ -28,6 +28,10 @@
 		33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */ = {isa = PBXBuildFile; fileRef = 33CC10F42044A3C60003C045 /* MainMenu.xib */; };
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
 		33CC11992044BFA00003C045 /* NetworkDiagnosticsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11982044BFA00003C045 /* NetworkDiagnosticsService.swift */; };
+		33CC119B2044BFA00003C045 /* SystemSnapshotManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC119A2044BFA00003C045 /* SystemSnapshotManager.swift */; };
+		33CC119D2044BFA00003C045 /* HotspotManagementService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC119C2044BFA00003C045 /* HotspotManagementService.swift */; };
+		33CC119F2044BFA00003C045 /* HelperClientService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC119E2044BFA00003C045 /* HelperClientService.swift */; };
+		33CC11A12044BFA00003C045 /* tunbridge-helper in Resources */ = {isa = PBXBuildFile; fileRef = 33CC11A02044BFA00003C045 /* tunbridge-helper */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 /* End PBXBuildFile section */
 
@@ -73,6 +77,10 @@
 		33CC10F72044A3C60003C045 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Runner/Info.plist; sourceTree = "<group>"; };
 		33CC11122044BFA00003C045 /* MainFlutterWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainFlutterWindow.swift; sourceTree = "<group>"; };
 		33CC11982044BFA00003C045 /* NetworkDiagnosticsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkDiagnosticsService.swift; sourceTree = "<group>"; };
+		33CC119A2044BFA00003C045 /* SystemSnapshotManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemSnapshotManager.swift; sourceTree = "<group>"; };
+		33CC119C2044BFA00003C045 /* HotspotManagementService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotspotManagementService.swift; sourceTree = "<group>"; };
+		33CC119E2044BFA00003C045 /* HelperClientService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperClientService.swift; sourceTree = "<group>"; };
+		33CC11A02044BFA00003C045 /* tunbridge-helper */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = "tunbridge-helper"; path = "Runner/Resources/tunbridge-helper"; sourceTree = "<group>"; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
 		33CEB47722A0578A004F2AC0 /* Flutter-Generated.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Flutter-Generated.xcconfig"; path = "ephemeral/Flutter-Generated.xcconfig"; sourceTree = "<group>"; };
@@ -148,6 +156,7 @@
 				33CC10F22044A3C60003C045 /* Assets.xcassets */,
 				33CC10F42044A3C60003C045 /* MainMenu.xib */,
 				33CC10F72044A3C60003C045 /* Info.plist */,
+				33CC11A02044BFA00003C045 /* tunbridge-helper */,
 			);
 			name = Resources;
 			path = ..;
@@ -171,6 +180,9 @@
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
 				33CC11982044BFA00003C045 /* NetworkDiagnosticsService.swift */,
+				33CC119A2044BFA00003C045 /* SystemSnapshotManager.swift */,
+				33CC119C2044BFA00003C045 /* HotspotManagementService.swift */,
+				33CC119E2044BFA00003C045 /* HelperClientService.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -298,6 +310,7 @@
 			files = (
 				33CC10F32044A3C60003C045 /* Assets.xcassets in Resources */,
 				33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */,
+				33CC11A12044BFA00003C045 /* tunbridge-helper in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -359,6 +372,9 @@
 			files = (
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				33CC11992044BFA00003C045 /* NetworkDiagnosticsService.swift in Sources */,
+				33CC119B2044BFA00003C045 /* SystemSnapshotManager.swift in Sources */,
+				33CC119D2044BFA00003C045 /* HotspotManagementService.swift in Sources */,
+				33CC119F2044BFA00003C045 /* HelperClientService.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);

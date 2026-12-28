@@ -1,3 +1,4 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tun_bridge/main.dart';
@@ -6,27 +7,142 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   const MethodChannel diagChannel = MethodChannel('com.tunbridge/diagnostics');
+  const MethodChannel mgmtChannel = MethodChannel('com.tunbridge/management');
+
+  bool helperInstalled = true;
+  bool vpnRunning = false;
+  bool bridgeUp = true;
 
   setUp(() {
+    helperInstalled = true;
+    vpnRunning = false;
+    bridgeUp = true;
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(mgmtChannel, (MethodCall call) async {
+      switch (call.method) {
+        case 'loadPreferences':
+          return <String, Object>{
+            'autoResumeEnabled': true,
+            'autoStartMode': 'guided',
+            'lastHotspotWanted': false,
+            'lastVpnBridgeWanted': false,
+          };
+        case 'savePreferences':
+          final Map<Object?, Object?> args =
+              (call.arguments as Map<Object?, Object?>?) ?? <Object?, Object?>{};
+          return <String, Object>{
+            'autoResumeEnabled': args['autoResumeEnabled'] as bool? ?? true,
+            'autoStartMode': args['autoStartMode'] as String? ?? 'guided',
+            'lastHotspotWanted': args['lastHotspotWanted'] as bool? ?? false,
+            'lastVpnBridgeWanted': args['lastVpnBridgeWanted'] as bool? ?? false,
+          };
+        case 'listSnapshots':
+          return <Map<String, Object>>[
+            <String, Object>{
+              'snapshotId': 'SNAP-20261228-163000',
+              'timestamp': '16:30:00',
+              'reason': '只读基线备份',
+              'pfSummary': 'pf.conf#6fb5b26091 • ip.fwd=1 • nat=1',
+              'routeSummary': 'default -> 192.168.99.254 (en7) • TUN: utun1024',
+              'restoredCleanly': true,
+            },
+          ];
+        case 'inspectHotspotRuntime':
+          return <String, Object>{
+            'internetSharingRunning': bridgeUp,
+            'bootpdRunning': bridgeUp,
+            'bridgeName': 'bridge100',
+            'bridgeIp': bridgeUp ? '192.168.2.1' : '',
+            'bridgeSubnet': '192.168.2.0/24',
+            'bridgeUp': bridgeUp,
+            'apActive': bridgeUp,
+            'upstreamInterface': 'en7',
+            'natPrimaryDevice': 'en7',
+            'accessibilityTrusted': false,
+            'canStartWifiHotspot': true,
+            'blockerReason': '',
+            'advisoryNote': '',
+          };
+        case 'inspectHelperStatus':
+          return <String, Object>{
+            'installed': helperInstalled,
+            'running': vpnRunning,
+            'killSwitchLocked': false,
+            'utunName': vpnRunning ? 'utun9' : '',
+            'pfAnchor': 'com.apple/050.tunbridge',
+            'activeRules': vpnRunning ? '# live memory anchor' : '',
+            'socksPort': vpnRunning ? 7897 : 0,
+            'message': vpnRunning ? '运行中' : '空闲 0 进程',
+          };
+        case 'startVpnBridge':
+          vpnRunning = true;
+          return <String, Object>{
+            'succeeded': true,
+            'running': true,
+            'killSwitchLocked': false,
+            'utunName': 'utun9',
+            'pfAnchor': 'com.apple/050.tunbridge',
+            'activeRules': '# live memory anchor',
+            'socksPort': 7897,
+            'message': '已启动专属隧道 utun9 并加载内存态 PF 锚点 com.apple/050.tunbridge',
+          };
+        case 'stopVpnBridge':
+          vpnRunning = false;
+          return <String, Object>{
+            'succeeded': true,
+            'running': false,
+            'killSwitchLocked': false,
+            'utunName': '',
+            'pfAnchor': 'com.apple/050.tunbridge',
+            'activeRules': '',
+            'socksPort': 0,
+            'message': '已清空内存态 PF 子锚点并销毁专属 utun 隧道',
+          };
+        case 'verifyHostVpnHealth':
+          return <String, Object>{
+            'healthy': true,
+            'rttMs': 0.35,
+            'summary': '宿主机 VPN 健康 (SOCKS5 握手 0.35 ms • 出口 en7)',
+            'checks': <Map<String, Object>>[
+              <String, Object>{
+                'name': 'Mihomo SOCKS5 协议握手',
+                'passed': true,
+                'detail': 'RFC 1928 SOCKS5 握手成功 (0.35 ms)',
+              },
+            ],
+          };
+        case 'verifyBaseline':
+          return <String, Object>{
+            'passed': true,
+            'snapshotId': 'SNAP-20261228-163000',
+            'summary': '基线核对通过',
+            'checks': <Map<String, Object>>[],
+          };
+        default:
+          return true;
+      }
+    });
+
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(diagChannel, (MethodCall call) async {
       if (call.method == 'collectSnapshot') {
         return <String, Object>{
-          'capturedAt': '22:58:48',
+          'capturedAt': '16:35:00',
           'hostHardware': 'Apple M4 (Mac16,12)',
           'hostOsVersion': 'Version 15.8.2 (Build 24H232)',
-          'ipForwardingV4': 0,
+          'ipForwardingV4': 1,
           'ipForwardingV6': 0,
           'upstreamInterface': 'en7',
           'upstreamIp': '192.168.99.138/23',
           'upstreamGateway': '192.168.99.254',
-          'rateSourceInterface': 'en7',
+          'rateSourceInterface': 'bridge100',
           'rxKbps': 128.4,
           'txKbps': 34.2,
           'hotspotSsid': 'maolindeMacBook-Air',
           'natPrimaryDevice': 'en7',
           'natType': 'Nat64',
-          'natEnabled': false,
+          'natEnabled': true,
           'scopedDnsSummary': 'Scoped 10 (en7) -> 114.114.114.114',
           'interfaces': <Map<String, Object>>[
             <String, Object>{
@@ -38,16 +154,6 @@ void main() {
               'mtu': 1500,
               'isActive': true,
               'summary': '默认网关 192.168.99.254 • 物理互联网出口',
-            },
-            <String, Object>{
-              'name': 'utun1024',
-              'displayRole': '宿主机 VPN 隧道',
-              'role': 'mihomoUtun',
-              'ipv4': '198.18.0.1/30 -> 198.18.0.1',
-              'ipv6': '—',
-              'mtu': 1500,
-              'isActive': true,
-              'summary': '承载宿主机 1/8..128.0/1 拆分路由',
             },
           ],
           'mihomoInstances': <Map<String, Object>>[
@@ -63,15 +169,7 @@ void main() {
             },
           ],
           'dhcpLeases': <Map<String, Object>>[],
-          'riskFindings': <Map<String, Object>>[
-            <String, Object>{
-              'code': 'NAT64',
-              'title': '系统共享配置包含 NatType = Nat64',
-              'currentState': 'com.apple.nat.plist',
-              'protectionRule': '独立 PF 锚点默认阻断非链路本地 IPv6',
-              'isWarning': true,
-            },
-          ],
+          'riskFindings': <Map<String, Object>>[],
         };
       }
       return null;
@@ -81,12 +179,14 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(diagChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(mgmtChannel, null);
   });
 
   testWidgets(
-      'TunBridge binds live Swift diagnostics channel and renders at 960x640',
+      'TunBridge renders dual switches (Wi-Fi Hotspot & VPN Bridge) and all 4 analysis tabs',
       (WidgetTester tester) async {
-    tester.view.physicalSize = const Size(960, 640);
+    tester.view.physicalSize = const Size(1120, 740);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -95,36 +195,42 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('TunBridge'), findsOneWidget);
-    expect(find.text('maolindeMacBook-Air'), findsOneWidget);
-    expect(find.textContaining('Clash-Neo (127.0.0.1:7897)'), findsOneWidget);
+    expect(find.text('1. Wi-Fi 热点（普通直连）'), findsOneWidget);
+    expect(find.text('2. 热点走 VPN（内存态无痕转发）'), findsOneWidget);
+    expect(find.text('运行中 (普通直连热点)'), findsOneWidget);
+    expect(find.text('未开启 (空闲 0 进程)'), findsOneWidget);
 
-    await tester.tap(find.text('启动网关...'));
+    // Toggle Switch 2 (Hotspot VPN forwarding) ON
+    final Finder switches = find.byType(CupertinoSwitch);
+    expect(switches, findsNWidgets(2));
+    await tester.tap(switches.at(1));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('启动热点透明代理网关'), findsOneWidget);
-    await tester.tap(find.text('全选授权项'));
+    expect(find.text('运行中 (已走 VPN)'), findsOneWidget);
+    expect(find.text('透明代理中 (utun9)'), findsOneWidget);
+
+    // Toggle Switch 2 OFF -> back to plain Wi-Fi hotspot
+    await tester.tap(switches.at(1));
     await tester.pumpAndSettle();
+    expect(find.text('运行中 (普通直连热点)'), findsOneWidget);
+    expect(find.text('未开启 (空闲 0 进程)'), findsOneWidget);
 
-    await tester.tap(find.text('批准并启动'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('正在共享代理'), findsOneWidget);
-
-    await tester.tap(find.text('测试断流保护'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('防泄漏已锁定'), findsOneWidget);
-
+    // Verify remaining 3 analysis tabs
     await tester.tap(find.text('代理与网络'));
     await tester.pumpAndSettle();
     expect(find.text('代理上游核心 (SOCKS5 Mixed-Port)'), findsOneWidget);
 
     await tester.tap(find.text('规则与引擎'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('com.apple/050.tunbridge'), findsWidgets);
+    expect(find.text('下次启动自动恢复'), findsOneWidget);
+    expect(find.textContaining('方式 1：零配置改动'), findsOneWidget);
+    expect(find.textContaining('方式 2：实验性自动拉起热点'), findsOneWidget);
 
     await tester.tap(find.text('快照与日志'));
     await tester.pumpAndSettle();
     expect(find.text('网络配置快照与基线还原记录'), findsOneWidget);
+    await tester.tap(find.text('核对恢复状态'));
+    await tester.pumpAndSettle();
+    expect(find.text('基线核对通过'), findsWidgets);
   });
 }

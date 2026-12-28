@@ -39,15 +39,15 @@ class PfTunnelView extends StatelessWidget {
         _buildPreferencesCard(),
         _buildConfigViewer(
           context: context,
-          title: 'PF 独立锚点规则 (${controller.pfAnchorName})',
-          tag: '不修改 /etc/pf.conf',
+          title: 'PF 内存子锚点规则 (${controller.pfAnchorName})',
+          tag: controller.vpnBridgeActive ? '已加载到内存' : '预览 (0 磁盘修改)',
           code: controller.generatedPfAnchorRules,
         ),
         _buildConfigViewer(
           context: context,
-          title: '用户态隧道与 DNS 引擎 (hev-socks5-tunnel)',
-          tag: 'SOCKS5 + mapdns',
-          code: controller.generatedHevTunnelConfig,
+          title: 'Go 按需唤醒引擎 (tunbridge-helper)',
+          tag: controller.helperInstalled ? '按需唤醒 (空闲 0 进程)' : '未安装授权服务',
+          code: controller.generatedGoEngineSummary,
         ),
       ],
     );
@@ -55,62 +55,87 @@ class PfTunnelView extends StatelessWidget {
 
   Widget _buildPreferencesCard() {
     return MacCard(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 16,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 14,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 8,
-              children: [
-                const MacSectionTitle(title: 'IPv6 流量策略'),
-                _CompactRadioRow(
-                  title: '防泄漏阻断模式 (默认)',
-                  subtitle: '拦截非链路本地 IPv6 与系统 NAT64 直连旁路',
-                  selected: controller.ipv6PolicyMode ==
-                      Ipv6PolicyMode.failClosedGuard,
-                  onTap: () => controller
-                      .setIpv6PolicyMode(Ipv6PolicyMode.failClosedGuard),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 16,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 8,
+                  children: [
+                    const MacSectionTitle(title: 'IPv6 流量策略'),
+                    _CompactRadioRow(
+                      title: '防泄漏阻断模式 (默认)',
+                      subtitle: '拦截非链路本地 IPv6 与系统 NAT64 直连旁路',
+                      selected: controller.ipv6PolicyMode ==
+                          Ipv6PolicyMode.failClosedGuard,
+                      onTap: () => controller
+                          .setIpv6PolicyMode(Ipv6PolicyMode.failClosedGuard),
+                    ),
+                    _CompactRadioRow(
+                      title: 'IPv6 放行模式',
+                      subtitle: '保留本地链路 IPv6，不强制阻断热点 IPv6 流量',
+                      selected: controller.ipv6PolicyMode ==
+                          Ipv6PolicyMode.dualStackSocks,
+                      onTap: () => controller
+                          .setIpv6PolicyMode(Ipv6PolicyMode.dualStackSocks),
+                    ),
+                  ],
                 ),
-                _CompactRadioRow(
-                  title: '双栈隧道转发模式',
-                  subtitle: '导入客户端 IPv6 至专属隧道，经 SOCKS5 交由代理节点处理',
-                  selected: controller.ipv6PolicyMode ==
-                      Ipv6PolicyMode.dualStackSocks,
-                  onTap: () => controller
-                      .setIpv6PolicyMode(Ipv6PolicyMode.dualStackSocks),
+              ),
+              Container(width: 1, height: 138, color: MacDesktopPalette.border),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 8,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          '下次启动自动恢复',
+                          style: TextStyle(
+                            color: MacDesktopPalette.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        CupertinoSwitch(
+                          value: controller.autoResumeEnabled,
+                          activeTrackColor: MacDesktopPalette.emerald,
+                          onChanged: controller.setAutoResumeEnabled,
+                        ),
+                      ],
+                    ),
+                    _CompactRadioRow(
+                      title: '方式 1：零配置改动（默认，推荐）',
+                      subtitle:
+                          '热点在线时全自动恢复 VPN 转发，热点未开时弹窗一键跳转系统设置。',
+                          // 绝不修改 com.apple.nat.plist；
+                      selected: controller.sharingControlMode ==
+                          InternetSharingControlMode.deepLinkAssist,
+                      onTap: () => controller.setSharingControlMode(
+                        InternetSharingControlMode.deepLinkAssist,
+                      ),
+                    ),
+                    _CompactRadioRow(
+                      title: '方式 2：实验性自动拉起热点（可选）',
+                      subtitle:
+                      selected: controller.sharingControlMode ==
+                          InternetSharingControlMode.experimentalAutoStart,
+                      onTap: () => controller.setSharingControlMode(
+                        InternetSharingControlMode.experimentalAutoStart,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          Container(width: 1, height: 118, color: MacDesktopPalette.border),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 8,
-              children: [
-                const MacSectionTitle(title: '系统互联网共享联动'),
-                _CompactRadioRow(
-                  title: '配置预检 + 系统共享页深链',
-                  subtitle: '校验主接口为 en7 后引导开启，检测到 bridge100 自动接管',
-                  selected: controller.sharingControlMode ==
-                      InternetSharingControlMode.deepLinkAssist,
-                  onTap: () => controller.setSharingControlMode(
-                    InternetSharingControlMode.deepLinkAssist,
-                  ),
-                ),
-                _CompactRadioRow(
-                  title: '辅助功能授权自动开关',
-                  subtitle: '通过已授权的 macOS 辅助功能自动切换系统共享开关',
-                  selected: controller.sharingControlMode ==
-                      InternetSharingControlMode.accessibilityOneClick,
-                  onTap: () => controller.setSharingControlMode(
-                    InternetSharingControlMode.accessibilityOneClick,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ],
       ),
