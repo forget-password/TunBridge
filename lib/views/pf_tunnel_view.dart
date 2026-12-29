@@ -126,6 +126,7 @@ class PfTunnelView extends StatelessWidget {
                     _CompactRadioRow(
                       title: '方式 2：实验性自动拉起热点（可选）',
                       subtitle:
+                          '尝试通过授权服务自动拉起互联网共享（会修改系统 nat.plist，失败自动降级跳转系统设置）。',
                       selected: controller.sharingControlMode ==
                           InternetSharingControlMode.experimentalAutoStart,
                       onTap: () => controller.setSharingControlMode(
