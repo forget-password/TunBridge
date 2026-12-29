@@ -17,11 +17,13 @@ permissions:
 jobs:
   build-macos-release:
     name: Build & Publish macOS (arm64)
-    runs-on: macos-14
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -83,22 +85,33 @@ jobs:
           (cd dist && shasum -a 256 "${DMG_NAME}" "${ZIP_NAME}" > SHA256SUMS.txt)
           ls -lh dist/
 
+          PREV_TAG=$(git describe --tags --abbrev=0 "${TAG_NAME}^" 2>/dev/null || true)
+          if [ -n "${PREV_TAG}" ]; then
+            CHANGES=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s (%h)" --no-merges)
+          else
+            CHANGES=$(git log -n 15 --pretty=format:"- %s (%h)" --no-merges)
+          fi
+          {
+            echo "### TunBridge ${TAG_NAME} (macOS Apple Silicon / arm64)"
+            echo ""
+            echo "#### 本次更新 / What's Changed"
+            echo "${CHANGES}"
+            echo ""
+            echo "#### 安装说明 / Installation"
+            echo "1. 下载 \`${DMG_NAME}\` 并拖入 **Applications（应用程序）** 目录（或解压 \`${ZIP_NAME}\` 移入应用程序）。"
+            echo "2. 由于本安装包未经过 Apple Developer 付费公证，首次打开若提示「无法验证开发者 / 已损坏」，请在终端执行一次："
+            echo '   ```bash'
+            echo "   xattr -cr /Applications/TunBridge.app"
+            echo '   ```'
+            echo "3. 打开应用后，在「总览」点击 **「安装按需授权服务」**（仅首次需要管理员密码；若从旧版升级，请先点「卸载服务」再重新安装）。"
+          } > dist/RELEASE_NOTES.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.package.outputs.tag }}
           name: TunBridge ${{ steps.package.outputs.tag }}
-          generate_release_notes: true
-          body: |
-            ### TunBridge ${{ steps.package.outputs.tag }} (macOS Apple Silicon / arm64)
-
-            #### 安装说明 / Installation
-            1. 下载 `.dmg` 并拖入 **Applications（应用程序）** 目录（或解压 `.zip` 移入应用程序）。
-            2. 由于本安装包未经过 Apple Developer 付费公证，首次打开若提示「无法验证开发者 / 已损坏」，请在终端执行一次：
-               ```bash
-               xattr -cr /Applications/TunBridge.app
-               ```
-            3. 打开应用后，在「总览」点击 **「安装按需授权服务」**（仅首次需要管理员密码；若从旧版升级，请先点「卸载服务」再重新安装）。
+          body_path: dist/RELEASE_NOTES.md
           files: |
             dist/*.dmg
             dist/*.zip
