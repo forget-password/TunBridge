@@ -116,12 +116,23 @@ class DashboardView extends StatelessWidget {
     final HotspotRuntimeInfo? rt = controller.hotspotRuntime;
 
     final (String wifiLabel, Color wifiColor) = wifiOn
-        ? (vpnOn ? '运行中 (已走 VPN)' : '运行中 (普通直连热点)', MacDesktopPalette.emerald)
+        ? (
+            vpnOn
+                ? '运行中 (已走 VPN)'
+                : (controller.directBypassActive
+                    ? '运行中 (跳过宿主机 VPN 直连)'
+                    : '运行中 (普通直连热点)'),
+            MacDesktopPalette.emerald,
+          )
         : ('未开启', MacDesktopPalette.textSecondary);
 
     final (String vpnLabel, Color vpnColor) = switch (vpnState) {
       HotspotLifecycleState.stopped => (
-          controller.helperInstalled ? '未开启 (空闲 0 进程)' : '未安装授权服务',
+          controller.helperInstalled
+              ? (controller.directBypassActive
+                  ? '未开启 (内核直连绕过 TUN 中)'
+                  : '未开启 (空闲 0 进程)')
+              : '未安装授权服务',
           MacDesktopPalette.textSecondary,
         ),
       HotspotLifecycleState.running => (

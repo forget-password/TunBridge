@@ -11,11 +11,13 @@ void main() {
 
   bool helperInstalled = true;
   bool vpnRunning = false;
+  bool directBypassRunning = false;
   bool bridgeUp = true;
 
   setUp(() {
     helperInstalled = true;
     vpnRunning = false;
+    directBypassRunning = false;
     bridgeUp = true;
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -59,6 +61,7 @@ void main() {
             'apActive': bridgeUp,
             'upstreamInterface': 'en7',
             'natPrimaryDevice': 'en7',
+            'hostTunActive': true,
             'accessibilityTrusted': false,
             'canStartWifiHotspot': true,
             'blockerReason': '',
@@ -67,19 +70,40 @@ void main() {
         case 'inspectHelperStatus':
           return <String, Object>{
             'installed': helperInstalled,
-            'running': vpnRunning,
+            'running': vpnRunning || directBypassRunning,
+            'mode': vpnRunning
+                ? 'vpn'
+                : (directBypassRunning ? 'direct_bypass' : 'idle'),
             'killSwitchLocked': false,
             'utunName': vpnRunning ? 'utun9' : '',
             'pfAnchor': 'com.apple/050.tunbridge',
-            'activeRules': vpnRunning ? '# live memory anchor' : '',
+            'activeRules': vpnRunning
+                ? '# live memory anchor'
+                : (directBypassRunning ? '# direct bypass anchor' : ''),
             'socksPort': vpnRunning ? 7897 : 0,
             'message': vpnRunning ? '运行中' : '空闲 0 进程',
           };
-        case 'startVpnBridge':
-          vpnRunning = true;
+        case 'startDirectBypass':
+          vpnRunning = false;
+          directBypassRunning = true;
           return <String, Object>{
             'succeeded': true,
             'running': true,
+            'mode': 'direct_bypass',
+            'killSwitchLocked': false,
+            'utunName': '',
+            'pfAnchor': 'com.apple/050.tunbridge',
+            'activeRules': '# direct bypass anchor',
+            'socksPort': 0,
+            'message': '已启用热点直连跳过宿主机 VPN',
+          };
+        case 'startVpnBridge':
+          vpnRunning = true;
+          directBypassRunning = false;
+          return <String, Object>{
+            'succeeded': true,
+            'running': true,
+            'mode': 'vpn',
             'killSwitchLocked': false,
             'utunName': 'utun9',
             'pfAnchor': 'com.apple/050.tunbridge',
@@ -89,9 +113,11 @@ void main() {
           };
         case 'stopVpnBridge':
           vpnRunning = false;
+          directBypassRunning = false;
           return <String, Object>{
             'succeeded': true,
             'running': false,
+            'mode': 'idle',
             'killSwitchLocked': false,
             'utunName': '',
             'pfAnchor': 'com.apple/050.tunbridge',
@@ -197,8 +223,9 @@ void main() {
     expect(find.text('TunBridge'), findsOneWidget);
     expect(find.text('1. Wi-Fi 热点（普通直连）'), findsOneWidget);
     expect(find.text('2. 热点走 VPN（内存态无痕转发）'), findsOneWidget);
-    expect(find.text('运行中 (普通直连热点)'), findsOneWidget);
-    expect(find.text('未开启 (空闲 0 进程)'), findsOneWidget);
+    // When Wi-Fi hotspot is ON, VPN switch is OFF, and host TUN is active -> auto direct bypass!
+    expect(find.text('运行中 (跳过宿主机 VPN 直连)'), findsOneWidget);
+    expect(find.text('未开启 (内核直连绕过 TUN 中)'), findsOneWidget);
 
     // Toggle Switch 2 (Hotspot VPN forwarding) ON
     final Finder switches = find.byType(CupertinoSwitch);
@@ -209,11 +236,11 @@ void main() {
     expect(find.text('运行中 (已走 VPN)'), findsOneWidget);
     expect(find.text('透明代理中 (utun9)'), findsOneWidget);
 
-    // Toggle Switch 2 OFF -> back to plain Wi-Fi hotspot
+    // Toggle Switch 2 OFF -> seamlessly switches back to direct bypass (no disconnect!)
     await tester.tap(switches.at(1));
     await tester.pumpAndSettle();
-    expect(find.text('运行中 (普通直连热点)'), findsOneWidget);
-    expect(find.text('未开启 (空闲 0 进程)'), findsOneWidget);
+    expect(find.text('运行中 (跳过宿主机 VPN 直连)'), findsOneWidget);
+    expect(find.text('未开启 (内核直连绕过 TUN 中)'), findsOneWidget);
 
     // Verify remaining 3 analysis tabs
     await tester.tap(find.text('代理与网络'));

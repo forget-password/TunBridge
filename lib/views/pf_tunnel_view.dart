@@ -40,7 +40,11 @@ class PfTunnelView extends StatelessWidget {
         _buildConfigViewer(
           context: context,
           title: 'PF 内存子锚点规则 (${controller.pfAnchorName})',
-          tag: controller.vpnBridgeActive ? '已加载到内存' : '预览 (0 磁盘修改)',
+          tag: controller.vpnBridgeActive
+              ? '已加载 VPN 转发规则'
+              : (controller.directBypassActive
+                  ? '已加载直连绕过 TUN 规则'
+                  : '预览 (0 磁盘修改)'),
           code: controller.generatedPfAnchorRules,
         ),
         _buildConfigViewer(

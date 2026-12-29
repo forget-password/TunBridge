@@ -257,6 +257,7 @@ class HotspotRuntimeInfo {
     required this.apActive,
     required this.upstreamInterface,
     required this.natPrimaryDevice,
+    required this.hostTunActive,
     required this.accessibilityTrusted,
     required this.canStartWifiHotspot,
     required this.blockerReason,
@@ -272,6 +273,7 @@ class HotspotRuntimeInfo {
   final bool apActive;
   final String upstreamInterface;
   final String natPrimaryDevice;
+  final bool hostTunActive;
   final bool accessibilityTrusted;
   final bool canStartWifiHotspot;
   final String blockerReason;
@@ -296,6 +298,7 @@ class HelperStatusInfo {
   const HelperStatusInfo({
     required this.installed,
     required this.running,
+    required this.mode,
     required this.killSwitchLocked,
     required this.utunName,
     required this.pfAnchor,
@@ -306,6 +309,7 @@ class HelperStatusInfo {
 
   final bool installed;
   final bool running;
+  final String mode;
   final bool killSwitchLocked;
   final String utunName;
   final String pfAnchor;
@@ -320,6 +324,7 @@ class HelperActionResult {
     required this.message,
     this.installed,
     this.running,
+    this.mode,
     this.killSwitchLocked,
     this.utunName,
     this.pfAnchor,
@@ -331,6 +336,7 @@ class HelperActionResult {
   final String message;
   final bool? installed;
   final bool? running;
+  final String? mode;
   final bool? killSwitchLocked;
   final String? utunName;
   final String? pfAnchor;

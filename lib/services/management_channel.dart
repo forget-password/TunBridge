@@ -56,6 +56,7 @@ class ManagementChannelClient {
       apActive: raw['apActive'] as bool,
       upstreamInterface: raw['upstreamInterface'] as String,
       natPrimaryDevice: raw['natPrimaryDevice'] as String,
+      hostTunActive: raw['hostTunActive'] as bool,
       accessibilityTrusted: raw['accessibilityTrusted'] as bool,
       canStartWifiHotspot: raw['canStartWifiHotspot'] as bool,
       blockerReason: raw['blockerReason'] as String,
@@ -128,6 +129,7 @@ class ManagementChannelClient {
     return HelperStatusInfo(
       installed: raw['installed'] as bool,
       running: raw['running'] as bool,
+      mode: raw['mode'] as String,
       killSwitchLocked: raw['killSwitchLocked'] as bool,
       utunName: raw['utunName'] as String,
       pfAnchor: raw['pfAnchor'] as String,
@@ -179,6 +181,28 @@ class ManagementChannelClient {
     return _parseHelperAction(raw);
   }
 
+  Future<HelperActionResult> startDirectBypass({
+    required String bridgeIf,
+    required String bridgeSubnet,
+    required String upstreamIf,
+    required String upstreamGw,
+  }) async {
+    final Map<Object?, Object?>? raw = await _channel
+        .invokeMethod<Map<Object?, Object?>>(
+          'startDirectBypass',
+          <String, Object>{
+            'bridgeIf': bridgeIf,
+            'bridgeSubnet': bridgeSubnet,
+            'upstreamIf': upstreamIf,
+            'upstreamGw': upstreamGw,
+          },
+        );
+    if (raw == null) {
+      throw StateError('startDirectBypass returned empty payload');
+    }
+    return _parseHelperAction(raw);
+  }
+
   Future<HelperActionResult> stopVpnBridge() async {
     final Map<Object?, Object?>? raw = await _channel
         .invokeMethod<Map<Object?, Object?>>('stopVpnBridge');
@@ -220,6 +244,7 @@ class ManagementChannelClient {
       message: raw['message'] as String,
       installed: raw['installed'] as bool?,
       running: raw['running'] as bool?,
+      mode: raw['mode'] as String?,
       killSwitchLocked: raw['killSwitchLocked'] as bool?,
       utunName: raw['utunName'] as String?,
       pfAnchor: raw['pfAnchor'] as String?,

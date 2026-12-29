@@ -34,6 +34,7 @@ class TunBridgeController extends ChangeNotifier {
 
   NavigationSection _currentSection = NavigationSection.overview;
   HotspotLifecycleState _vpnBridgeState = HotspotLifecycleState.stopped;
+  String _helperMode = 'idle';
   Ipv6PolicyMode _ipv6PolicyMode = Ipv6PolicyMode.failClosedGuard;
   InternetSharingControlMode _sharingControlMode =
       InternetSharingControlMode.deepLinkAssist;
@@ -89,6 +90,7 @@ class TunBridgeController extends ChangeNotifier {
   /// Switch 2: Transparent VPN forwarding via Go helper (`tunbridge-helper`).
   HotspotLifecycleState get lifecycleState => _vpnBridgeState;
   bool get vpnBridgeActive => _vpnBridgeState != HotspotLifecycleState.stopped;
+  bool get directBypassActive => _helperMode == 'direct_bypass';
   bool get helperInstalled => helperStatus?.installed ?? false;
   bool get isBusyHelperAction => _busyHelperAction;
 
@@ -266,9 +268,9 @@ class TunBridgeController extends ChangeNotifier {
     } else {
       _lastHotspotWanted = false;
       await _persistPrefs();
-      // If VPN bridge is running, stop it cleanly first before closing Wi-Fi hotspot
-      if (vpnBridgeActive) {
-        await setVpnBridgeEnabled(false);
+      // If VPN bridge or direct bypass is running, stop it cleanly first before closing Wi-Fi hotspot
+      if (vpnBridgeActive || directBypassActive) {
+        await _stopHelperCompletely();
       }
       await openSystemSharingPane();
       return null;
@@ -327,12 +329,54 @@ class TunBridgeController extends ChangeNotifier {
 
     try {
       if (!enable) {
-        final HelperActionResult res = await managementClient.stopVpnBridge();
-        _vpnBridgeState = HotspotLifecycleState.stopped;
-        activeUtunName = '';
-        activePfRules = '';
         _lastVpnBridgeWanted = false;
         await _persistPrefs();
+
+        // If Wi-Fi hotspot is still ON and host Clash TUN is active, seamlessly switch
+        // to direct-bypass PF mode so hotspot devices stay online without VPN!
+        if (wifiHotspotActive &&
+            helperInstalled &&
+            (hotspotRuntime?.hostTunActive ?? false) &&
+            upstreamInterface.isNotEmpty &&
+            upstreamInterface != 'en0' &&
+            upstreamGateway.isNotEmpty) {
+          final HelperActionResult res =
+              await managementClient.startDirectBypass(
+            bridgeIf: hotspotBridgeInterface,
+            bridgeSubnet: hotspotSubnet,
+            upstreamIf: upstreamInterface,
+            upstreamGw: upstreamGateway,
+          );
+          _vpnBridgeState = HotspotLifecycleState.stopped;
+          activeUtunName = '';
+          if (res.succeeded) {
+            _helperMode = 'direct_bypass';
+            activePfRules = res.activeRules ?? '';
+            _appendLog(
+              timestamp: _formattedTime(),
+              subsystem: 'AUDIT',
+              severity: LogSeverity.audit,
+              message: '已关闭 VPN 转发并自动切换为「跳过宿主机 VPN 直连」模式（手机保持联网）',
+            );
+          } else {
+            _helperMode = 'idle';
+            activePfRules = '';
+            _appendLog(
+              timestamp: _formattedTime(),
+              subsystem: 'GUARD',
+              severity: LogSeverity.warning,
+              message: res.message,
+            );
+          }
+          await refreshDiagnostics();
+          return null;
+        }
+
+        final HelperActionResult res = await managementClient.stopVpnBridge();
+        _vpnBridgeState = HotspotLifecycleState.stopped;
+        _helperMode = 'idle';
+        activeUtunName = '';
+        activePfRules = '';
         _appendLog(
           timestamp: _formattedTime(),
           subsystem: 'AUDIT',
@@ -397,6 +441,7 @@ class TunBridgeController extends ChangeNotifier {
       );
 
       if (res.succeeded && res.running == true) {
+        _helperMode = 'vpn';
         activeUtunName = res.utunName ?? '';
         activePfRules = res.activeRules ?? '';
         _vpnBridgeState = (res.killSwitchLocked == true)
@@ -568,7 +613,8 @@ class TunBridgeController extends ChangeNotifier {
         final HelperStatusInfo hs =
             await managementClient.inspectHelperStatus();
         helperStatus = hs;
-        if (hs.running) {
+        _helperMode = hs.mode;
+        if (hs.running && hs.mode == 'vpn') {
           activeUtunName = hs.utunName;
           activePfRules = hs.activeRules;
           final HotspotLifecycleState nextState = hs.killSwitchLocked
@@ -586,16 +632,37 @@ class TunBridgeController extends ChangeNotifier {
                   : '本机 VPN 端口已恢复在线，热点透明转发已自动恢复',
             );
           }
-        } else if (_vpnBridgeState != HotspotLifecycleState.stopped) {
+        } else if (hs.running && hs.mode == 'direct_bypass') {
           _vpnBridgeState = HotspotLifecycleState.stopped;
+          activeUtunName = '';
+          activePfRules = hs.activeRules;
+        } else {
+          if (_vpnBridgeState != HotspotLifecycleState.stopped) {
+            _vpnBridgeState = HotspotLifecycleState.stopped;
+          }
           activeUtunName = '';
           activePfRules = '';
         }
       } catch (_) {}
 
-      // Auto-stop VPN bridge if Wi-Fi hotspot is turned off externally
-      if (!wifiHotspotActive && vpnBridgeActive && !_busyHelperAction) {
-        await setVpnBridgeEnabled(false);
+      // Auto-manage direct bypass when Wi-Fi hotspot is ON, VPN switch is OFF, and host TUN is active
+      if (!_busyHelperAction) {
+        if (!wifiHotspotActive && (vpnBridgeActive || directBypassActive)) {
+          await _stopHelperCompletely();
+        } else if (wifiHotspotActive &&
+            !vpnBridgeActive &&
+            !directBypassActive &&
+            helperInstalled &&
+            (hotspotRuntime?.hostTunActive ?? false) &&
+            upstreamInterface.isNotEmpty &&
+            upstreamInterface != 'en0' &&
+            upstreamGateway.isNotEmpty) {
+          await _enableDirectBypassSilently();
+        } else if (wifiHotspotActive &&
+            directBypassActive &&
+            !(hotspotRuntime?.hostTunActive ?? false)) {
+          await _stopHelperCompletely();
+        }
       }
 
       if (_vpnBridgeState == HotspotLifecycleState.killSwitchLocked) {
@@ -844,6 +911,45 @@ tunnel:
     if (_logFilterSubsystem == subsystem) return;
     _logFilterSubsystem = subsystem;
     notifyListeners();
+  }
+
+  Future<void> _enableDirectBypassSilently() async {
+    if (_busyHelperAction) return;
+    _busyHelperAction = true;
+    try {
+      final HelperActionResult res = await managementClient.startDirectBypass(
+        bridgeIf: hotspotBridgeInterface,
+        bridgeSubnet: hotspotSubnet,
+        upstreamIf: upstreamInterface,
+        upstreamGw: upstreamGateway,
+      );
+      if (res.succeeded) {
+        _helperMode = 'direct_bypass';
+        activePfRules = res.activeRules ?? '';
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'AUDIT',
+          severity: LogSeverity.audit,
+          message: res.message,
+        );
+      }
+    } finally {
+      _busyHelperAction = false;
+    }
+  }
+
+  Future<void> _stopHelperCompletely() async {
+    if (_busyHelperAction) return;
+    _busyHelperAction = true;
+    try {
+      await managementClient.stopVpnBridge();
+      _vpnBridgeState = HotspotLifecycleState.stopped;
+      _helperMode = 'idle';
+      activeUtunName = '';
+      activePfRules = '';
+    } finally {
+      _busyHelperAction = false;
+    }
   }
 
   Future<void> _persistPrefs() async {

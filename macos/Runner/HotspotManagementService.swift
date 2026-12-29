@@ -58,7 +58,7 @@ final class HotspotManagementService {
     let bootpdRunning = lines.contains { $0.hasSuffix("/bootpd") || $0 == "bootpd" }
 
     let (bridgeName, bridgeIp, bridgeSubnet, bridgeUp, apUp) = inspectHotspotInterfaces()
-    let (upstreamIf, upstreamGw, _) = inspectRoutes()
+    let (upstreamIf, upstreamGw, splitUtuns) = inspectRoutes()
     let (_, natPrimary) = readNatPlistState()
     let axTrusted = AXIsProcessTrusted()
 
@@ -83,6 +83,7 @@ final class HotspotManagementService {
       "upstreamInterface": upstreamIf,
       "upstreamGateway": upstreamGw,
       "natPrimaryDevice": natPrimary,
+      "hostTunActive": !splitUtuns.isEmpty,
       "accessibilityTrusted": axTrusted,
       "canStartWifiHotspot": blocker.isEmpty,
       "blockerReason": blocker,

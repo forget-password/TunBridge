@@ -38,6 +38,7 @@ final class HelperClientService {
       return [
         "installed": installed,
         "running": false,
+        "mode": "idle",
         "killSwitchLocked": false,
         "utunName": "",
         "pfAnchor": "com.apple/050.tunbridge",
@@ -50,6 +51,7 @@ final class HelperClientService {
     let req: [String: Any] = ["action": "status"]
     if let resp = sendOnPersistentConnection(req) {
       let running = resp["running"] as? Bool ?? false
+      let mode = resp["mode"] as? String ?? (running ? "vpn" : "idle")
       let locked = resp["killSwitchLocked"] as? Bool ?? false
       let utun = resp["utunName"] as? String ?? ""
       let rules = resp["activeRules"] as? String ?? ""
@@ -67,6 +69,7 @@ final class HelperClientService {
       return [
         "installed": installed,
         "running": running,
+        "mode": mode,
         "killSwitchLocked": locked,
         "utunName": utun,
         "pfAnchor": resp["pfAnchor"] as? String ?? "com.apple/050.tunbridge",
@@ -80,6 +83,7 @@ final class HelperClientService {
     return [
       "installed": installed,
       "running": false,
+      "mode": "idle",
       "killSwitchLocked": false,
       "utunName": "",
       "pfAnchor": "com.apple/050.tunbridge",
@@ -268,6 +272,7 @@ final class HelperClientService {
     return [
       "succeeded": true,
       "running": true,
+      "mode": "vpn",
       "killSwitchLocked": locked,
       "utunName": utun,
       "pfAnchor": resp["pfAnchor"] as? String ?? "com.apple/050.tunbridge",
@@ -277,8 +282,91 @@ final class HelperClientService {
     ]
   }
 
+  func startDirectBypass(
+    bridgeIf: String,
+    bridgeSubnet: String,
+    upstreamIf: String,
+    upstreamGw: String
+  ) -> [String: Any] {
+    guard isInstalled else {
+      return [
+        "succeeded": false,
+        "running": false,
+        "mode": "idle",
+        "message": "尚未安装按需授权服务",
+      ]
+    }
+
+    // Reuse existing persistent connection if already connected (e.g. switching from VPN to Direct Bypass)
+    if !isConnected {
+      let fd = connectUnixSocket(path: Self.socketPath)
+      guard fd >= 0 else {
+        return [
+          "succeeded": false,
+          "running": false,
+          "mode": "idle",
+          "message": "无法连接 \(Self.socketPath)",
+        ]
+      }
+      lock.lock()
+      activeFd = fd
+      lock.unlock()
+    }
+
+    let req: [String: Any] = [
+      "action": "start_direct",
+      "bridgeIf": bridgeIf,
+      "bridgeSubnet": bridgeSubnet,
+      "upstreamIf": upstreamIf,
+      "upstreamGw": upstreamGw,
+    ]
+
+    guard let resp = sendOnPersistentConnection(req) else {
+      closePersistentConnection()
+      return [
+        "succeeded": false,
+        "running": false,
+        "mode": "idle",
+        "message": "tunbridge-helper 启动直连跳过 VPN 无响应",
+      ]
+    }
+
+    let ok = resp["ok"] as? Bool ?? false
+    let running = resp["running"] as? Bool ?? false
+    let rules = resp["activeRules"] as? String ?? ""
+
+    if !ok || !running {
+      closePersistentConnection()
+      return [
+        "succeeded": false,
+        "running": false,
+        "mode": "idle",
+        "message": resp["message"] as? String ?? "启用热点直连跳过 VPN 失败",
+      ]
+    }
+
+    lock.lock()
+    lastUtunName = ""
+    lastActiveRules = rules
+    lastKillSwitchLocked = false
+    lastSocksPort = 0
+    lock.unlock()
+
+    return [
+      "succeeded": true,
+      "running": true,
+      "mode": "direct_bypass",
+      "killSwitchLocked": false,
+      "utunName": "",
+      "pfAnchor": resp["pfAnchor"] as? String ?? "com.apple/050.tunbridge",
+      "activeRules": rules,
+      "socksPort": 0,
+      "message": resp["message"] as? String ?? "已启用热点直连跳过宿主机 VPN",
+    ]
+  }
+
   func stopVpnBridge() -> [String: Any] {
-    var msg = "热点 VPN 转发已停止"
+    var msg = "热点转发已停止"
     if isConnected {
       if let resp = sendOnPersistentConnection(["action": "stop"]) {
         msg = resp["message"] as? String ?? msg
@@ -295,6 +383,7 @@ final class HelperClientService {
     return [
       "succeeded": true,
       "running": false,
+      "mode": "idle",
       "killSwitchLocked": false,
       "utunName": "",
       "pfAnchor": "com.apple/050.tunbridge",

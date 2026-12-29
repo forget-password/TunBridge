@@ -31,3 +31,26 @@ func TestGenerateRulesFailClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateDirectBypassRules(t *testing.T) {
+	rules := GenerateDirectBypassRules(DirectRuleConfig{
+		UpstreamIf:   "en7",
+		UpstreamGw:   "192.168.99.254",
+		BridgeIf:     "bridge100",
+		BridgeSubnet: "192.168.2.0/24",
+	})
+
+	requiredSnippets := []string{
+		`upstream_if = "en7"`,
+		`upstream_gw = "192.168.99.254"`,
+		`bridge_if = "bridge100"`,
+		`hotspot_net = "192.168.2.0/24"`,
+		`nat on $upstream_if inet from $hotspot_net to any -> ($upstream_if)`,
+		`route-to ($upstream_if $upstream_gw) inet from $hotspot_net to ! $hotspot_net keep state`,
+	}
+	for _, s := range requiredSnippets {
+		if !strings.Contains(rules, s) {
+			t.Errorf("expected direct bypass PF rules to contain %q", s)
+		}
+	}
+}

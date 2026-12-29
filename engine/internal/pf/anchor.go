@@ -11,12 +11,19 @@ import (
 const AnchorName = "com.apple/050.tunbridge"
 
 type RuleConfig struct {
-	UpstreamIf    string
-	BridgeIf      string
-	BridgeSubnet  string
-	UtunIf        string
-	UtunPeerIP    string
-	BlockIPv6     bool
+	UpstreamIf   string
+	BridgeIf     string
+	BridgeSubnet string
+	UtunIf       string
+	UtunPeerIP   string
+	BlockIPv6    bool
+}
+
+type DirectRuleConfig struct {
+	UpstreamIf   string
+	UpstreamGw   string
+	BridgeIf     string
+	BridgeSubnet string
 }
 
 var tokenRegexp = regexp.MustCompile(`Token\s*:\s*([0-9]+)`)
@@ -28,7 +35,7 @@ block return-icmp6 in quick on $bridge_if inet6 from any to ! fe80::/10 tag HOTS
 		ipv6Rules = `pass quick on $bridge_if inet6 proto ipv6-icmp from fe80::/10 to fe80::/10`
 	}
 
-	return fmt.Sprintf(`# Memory-only PF sub-anchor: %s
+	return fmt.Sprintf(`# Memory-only PF sub-anchor (VPN Tunnel): %s
 upstream_if = "%s"
 bridge_if = "%s"
 utun_h = "%s"
@@ -61,14 +68,37 @@ block drop out quick on $upstream_if tagged HOTSPOT_CLIENT
 	)
 }
 
-// Apply loads memory-only rules into AnchorName without touching /etc/pf.conf.
-func Apply(cfg RuleConfig) (token string, rules string, err error) {
-	rules = GenerateRules(cfg)
+// GenerateDirectBypassRules generates memory-only PF policy-routing rules so hotspot
+// traffic exits directly via the physical upstream interface & gateway, bypassing
+// host Clash/Mihomo TUN split routes (0 utun, 0 userspace netstack).
+func GenerateDirectBypassRules(cfg DirectRuleConfig) string {
+	return fmt.Sprintf(`# Memory-only PF sub-anchor (Direct Bypass Host TUN): %s
+upstream_if = "%s"
+upstream_gw = "%s"
+bridge_if = "%s"
+hotspot_net = "%s"
 
+scrub on $bridge_if all max-mss 1360 fragment reassemble
+
+nat on $upstream_if inet from $hotspot_net to any -> ($upstream_if)
+
+pass in quick on $bridge_if inet proto udp from any port = 68 to any port = 67
+pass in quick on $bridge_if inet proto icmp all icmp-type { echoreq, unreach }
+pass in quick on $bridge_if route-to ($upstream_if $upstream_gw) inet from $hotspot_net to ! $hotspot_net keep state
+`,
+		AnchorName,
+		cfg.UpstreamIf,
+		cfg.UpstreamGw,
+		cfg.BridgeIf,
+		cfg.BridgeSubnet,
+	)
+}
+
+func applyRules(rules string) (token string, err error) {
 	enableCmd := exec.Command("/sbin/pfctl", "-E")
 	enableOut, enableErr := enableCmd.CombinedOutput()
 	if enableErr != nil {
-		return "", rules, fmt.Errorf("pfctl -E failed: %w (%s)", enableErr, strings.TrimSpace(string(enableOut)))
+		return "", fmt.Errorf("pfctl -E failed: %w (%s)", enableErr, strings.TrimSpace(string(enableOut)))
 	}
 	if m := tokenRegexp.FindStringSubmatch(string(enableOut)); len(m) == 2 {
 		token = m[1]
@@ -78,9 +108,23 @@ func Apply(cfg RuleConfig) (token string, rules string, err error) {
 	loadCmd.Stdin = bytes.NewBufferString(rules)
 	if out, loadErr := loadCmd.CombinedOutput(); loadErr != nil {
 		_ = Flush(token)
-		return "", rules, fmt.Errorf("pfctl load anchor failed: %w (%s)", loadErr, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("pfctl load anchor failed: %w (%s)", loadErr, strings.TrimSpace(string(out)))
 	}
-	return token, rules, nil
+	return token, nil
+}
+
+// Apply loads memory-only VPN tunnel rules into AnchorName without touching /etc/pf.conf.
+func Apply(cfg RuleConfig) (token string, rules string, err error) {
+	rules = GenerateRules(cfg)
+	token, err = applyRules(rules)
+	return token, rules, err
+}
+
+// ApplyDirectBypass loads memory-only direct bypass rules into AnchorName without touching /etc/pf.conf.
+func ApplyDirectBypass(cfg DirectRuleConfig) (token string, rules string, err error) {
+	rules = GenerateDirectBypassRules(cfg)
+	token, err = applyRules(rules)
+	return token, rules, err
 }
 
 // Flush removes ONLY AnchorName rules from kernel memory and releases our pfctl -E reference token.

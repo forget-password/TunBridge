@@ -137,7 +137,10 @@ func (e *Engine) Close() {
 }
 
 func (e *Engine) readUtunLoop(ctx context.Context) {
-	defer e.wg.Done()
+	defer func() {
+		_ = recover()
+		e.wg.Done()
+	}()
 	buf := make([]byte, defaultBufLen)
 	for {
 		pkt, family, err := e.utun.ReadPacket(ctx, buf)
@@ -166,7 +169,10 @@ func (e *Engine) readUtunLoop(ctx context.Context) {
 }
 
 func (e *Engine) writeUtunLoop(ctx context.Context) {
-	defer e.wg.Done()
+	defer func() {
+		_ = recover()
+		e.wg.Done()
+	}()
 	for {
 		pb := e.linkEP.ReadContext(ctx)
 		if pb == nil {
@@ -191,7 +197,10 @@ func (e *Engine) writeUtunLoop(ctx context.Context) {
 }
 
 func (e *Engine) healthWatchLoop(ctx context.Context) {
-	defer e.wg.Done()
+	defer func() {
+		_ = recover()
+		e.wg.Done()
+	}()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
@@ -236,7 +245,10 @@ func (e *Engine) handleTCPRequest(r *tcp.ForwarderRequest) {
 
 	clientConn := gonet.NewTCPConn(&wq, ep)
 	go func() {
-		defer clientConn.Close()
+		defer func() {
+			_ = recover()
+			_ = clientConn.Close()
+		}()
 
 		// Handle DNS-over-TCP locally via mapdns
 		if dstPort == 53 && dstIP.String() == utunPeerIP {
@@ -309,7 +321,10 @@ func (e *Engine) handleUDPRequest(r *udp.ForwarderRequest) bool {
 	conn := gonet.NewUDPConn(&wq, ep)
 
 	go func() {
-		defer conn.Close()
+		defer func() {
+			_ = recover()
+			_ = conn.Close()
+		}()
 		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 		buf := make([]byte, 4096)
 		n, err := conn.Read(buf)
