@@ -1,7 +1,11 @@
 # TunBridge
 
+[![Release](https://img.shields.io/github/v/release/forget-password/TunBridge?display_name=tag)](https://github.com/forget-password/TunBridge/releases)
+
 **macOS Wi-Fi Hotspot Transparent Proxy Gateway**  
 macOS Wi-Fi 热点透明代理网关与网络分析工具（Flutter + Swift + Go）
+
+> **直接下载安装包**：前往 [GitHub Releases](https://github.com/forget-password/TunBridge/releases) 下载最新 `.dmg`（macOS arm64），拖入「应用程序」即可使用。若首次打开提示未公证，执行 `xattr -cr /Applications/TunBridge.app` 后再打开。
 
 ---
 
@@ -71,7 +75,18 @@ Go On-Demand Engine (engine/cmd/tunbridge-helper)
 
 ## 快速开始 / Quick Start
 
-### 1. 编译 Go 底层引擎
+推荐使用项目内置的一键自动化脚本 [scripts/tunbridge.sh](scripts/tunbridge.sh)：
+
+```bash
+./scripts/tunbridge.sh dev              # 编译 Go 引擎并启动开发模式
+./scripts/tunbridge.sh test             # 运行 Go (-race) + Flutter analyze + Flutter test
+./scripts/tunbridge.sh install          # 构建 Release 并一键安装到 /Applications 且启动
+./scripts/tunbridge.sh build v1.0.0     # 本地打包 dist/*.dmg 与 *.zip
+./scripts/tunbridge.sh release v1.0.0   # 全量测试 + 推送 main + 打标签触发 GitHub Releases
+```
+
+### 手动分步命令
+#### 1. 编译 Go 底层引擎
 ```bash
 cd engine
 go test -v -race ./...

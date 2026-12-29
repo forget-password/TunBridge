@@ -1,0 +1,105 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-release:
+    name: Build & Publish macOS (arm64)
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'engine/go.mod'
+          cache-dependency-path: 'engine/go.sum'
+
+      - name: Test & build Go on-demand helper
+        working-directory: engine
+        run: |
+          mkdir -p ../macos/Runner/Resources
+          go test -v -race ./...
+          CGO_ENABLED=1 GOARCH=arm64 go build -ldflags="-s -w" -o ../macos/Runner/Resources/tunbridge-helper ./cmd/tunbridge-helper
+          ls -lh ../macos/Runner/Resources/tunbridge-helper
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies & run checks
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build macOS Release
+        run: |
+          flutter build macos --release
+          ls -lh build/macos/Build/Products/Release/TunBridge.app/Contents/Resources/tunbridge-helper
+
+      - name: Package DMG & ZIP with SHA-256
+        id: package
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG_NAME="${{ github.event.inputs.tag }}"
+          fi
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p dist/dmg_root
+          cp -R build/macos/Build/Products/Release/TunBridge.app dist/dmg_root/
+          ln -s /Applications dist/dmg_root/Applications
+
+          DMG_NAME="TunBridge-${TAG_NAME}-macos-arm64.dmg"
+          ZIP_NAME="TunBridge-${TAG_NAME}-macos-arm64.zip"
+
+          hdiutil create \
+            -volname "TunBridge ${TAG_NAME}" \
+            -srcfolder dist/dmg_root \
+            -ov -format UDZO \
+            "dist/${DMG_NAME}"
+
+          ditto -c -k --sequesterRsrc --keepParent \
+            build/macos/Build/Products/Release/TunBridge.app \
+            "dist/${ZIP_NAME}"
+
+          (cd dist && shasum -a 256 "${DMG_NAME}" "${ZIP_NAME}" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.package.outputs.tag }}
+          name: TunBridge ${{ steps.package.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ### TunBridge ${{ steps.package.outputs.tag }} (macOS Apple Silicon / arm64)
+
+            #### 安装说明 / Installation
+            1. 下载 `.dmg` 并拖入 **Applications（应用程序）** 目录（或解压 `.zip` 移入应用程序）。
+            2. 由于本安装包未经过 Apple Developer 付费公证，首次打开若提示「无法验证开发者 / 已损坏」，请在终端执行一次：
+               ```bash
+               xattr -cr /Applications/TunBridge.app
+               ```
+            3. 打开应用后，在「总览」点击 **「安装按需授权服务」**（仅首次需要管理员密码；若从旧版升级，请先点「卸载服务」再重新安装）。
+          files: |
+            dist/*.dmg
+            dist/*.zip
+            dist/SHA256SUMS.txt
