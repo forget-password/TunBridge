@@ -95,6 +95,7 @@ class ManagementChannelClient {
     InternetSharingControlMode? autoStartMode,
     bool? lastHotspotWanted,
     bool? lastVpnBridgeWanted,
+    String? language,
   }) async {
     final Map<String, Object> args = <String, Object>{};
     if (autoResumeEnabled != null) {
@@ -111,6 +112,9 @@ class ManagementChannelClient {
     }
     if (lastVpnBridgeWanted != null) {
       args['lastVpnBridgeWanted'] = lastVpnBridgeWanted;
+    }
+    if (language != null) {
+      args['language'] = language;
     }
     final Map<Object?, Object?>? raw = await _channel
         .invokeMethod<Map<Object?, Object?>>('savePreferences', args);
@@ -235,6 +239,7 @@ class ManagementChannelClient {
           : InternetSharingControlMode.deepLinkAssist,
       lastHotspotWanted: raw['lastHotspotWanted'] as bool,
       lastVpnBridgeWanted: raw['lastVpnBridgeWanted'] as bool,
+      language: raw['language'] as String? ?? 'zh',
     );
   }
 

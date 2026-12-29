@@ -1,5 +1,6 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
+import '../l10n/app_strings.dart';
 import '../models/architecture_models.dart';
 import '../state/tun_bridge_controller.dart';
 import '../theme/macos_theme.dart';
@@ -50,6 +51,7 @@ class TunBridgeShellScreen extends StatelessWidget {
   }
 
   Widget _buildSidebar() {
+    final AppStrings s = controller.tr;
     final HotspotLifecycleState state = controller.lifecycleState;
     final bool wifiOn = controller.wifiHotspotActive;
     final Color dotCol = switch (state) {
@@ -59,9 +61,13 @@ class TunBridgeShellScreen extends StatelessWidget {
       HotspotLifecycleState.killSwitchLocked => MacDesktopPalette.crimson,
     };
     final String stateText = switch (state) {
-      HotspotLifecycleState.stopped => wifiOn ? '普通直连热点' : '网关待命',
-      HotspotLifecycleState.running => '热点走 VPN',
-      HotspotLifecycleState.killSwitchLocked => '防泄漏锁定',
+      HotspotLifecycleState.stopped => wifiOn
+          ? (controller.directBypassActive
+              ? s.stateDirectBypass
+              : s.statePlainHotspot)
+          : s.stateStandby,
+      HotspotLifecycleState.running => s.stateHotspotVpn,
+      HotspotLifecycleState.killSwitchLocked => s.stateKillSwitch,
     };
 
     return Container(
@@ -123,11 +129,11 @@ class TunBridgeShellScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 4,
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: Text(
-                      '网关',
-                      style: TextStyle(
+                      s.groupGateway,
+                      style: const TextStyle(
                         color: MacDesktopPalette.textMuted,
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,
@@ -136,7 +142,7 @@ class TunBridgeShellScreen extends StatelessWidget {
                   ),
                   _SidebarItem(
                     icon: CupertinoIcons.waveform_path_ecg,
-                    label: '总览',
+                    label: s.navOverview,
                     selected:
                         controller.currentSection == NavigationSection.overview,
                     onTap: () =>
@@ -144,7 +150,7 @@ class TunBridgeShellScreen extends StatelessWidget {
                   ),
                   _SidebarItem(
                     icon: CupertinoIcons.arrow_branch,
-                    label: '代理与网络',
+                    label: s.navProxyAndNetwork,
                     selected: controller.currentSection ==
                         NavigationSection.proxyAndNetwork,
                     onTap: () => controller
@@ -156,11 +162,11 @@ class TunBridgeShellScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 4,
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: Text(
-                      '系统',
-                      style: TextStyle(
+                      s.groupSystem,
+                      style: const TextStyle(
                         color: MacDesktopPalette.textMuted,
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,
@@ -169,7 +175,7 @@ class TunBridgeShellScreen extends StatelessWidget {
                   ),
                   _SidebarItem(
                     icon: CupertinoIcons.slider_horizontal_3,
-                    label: '规则与引擎',
+                    label: s.navRulesAndEngine,
                     selected: controller.currentSection ==
                         NavigationSection.rulesAndEngine,
                     onTap: () => controller
@@ -177,7 +183,7 @@ class TunBridgeShellScreen extends StatelessWidget {
                   ),
                   _SidebarItem(
                     icon: Icons.terminal_rounded,
-                    label: '快照与日志',
+                    label: s.navSnapshotsAndLogs,
                     selected: controller.currentSection ==
                         NavigationSection.snapshotsAndLogs,
                     onTap: () => controller
@@ -196,27 +202,33 @@ class TunBridgeShellScreen extends StatelessWidget {
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              spacing: 6,
               children: [
-                Row(
-                  spacing: 7,
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        color: dotCol,
-                        shape: BoxShape.circle,
+                Expanded(
+                  child: Row(
+                    spacing: 7,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: dotCol,
+                          shape: BoxShape.circle,
+                        ),
                       ),
-                    ),
-                    Text(
-                      stateText,
-                      style: const TextStyle(
-                        color: MacDesktopPalette.textPrimary,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
+                      Expanded(
+                        child: Text(
+                          stateText,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: MacDesktopPalette.textPrimary,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 Text(
                   controller.selectedMihomo != null
@@ -237,11 +249,12 @@ class TunBridgeShellScreen extends StatelessWidget {
   }
 
   Widget _buildWindowToolbar() {
+    final AppStrings s = controller.tr;
     final String title = switch (controller.currentSection) {
-      NavigationSection.overview => '总览',
-      NavigationSection.proxyAndNetwork => '代理与网络',
-      NavigationSection.rulesAndEngine => '规则与引擎',
-      NavigationSection.snapshotsAndLogs => '快照与日志',
+      NavigationSection.overview => s.navOverview,
+      NavigationSection.proxyAndNetwork => s.navProxyAndNetwork,
+      NavigationSection.rulesAndEngine => s.navRulesAndEngine,
+      NavigationSection.snapshotsAndLogs => s.navSnapshotsAndLogs,
     };
 
     return Container(
@@ -276,15 +289,15 @@ class TunBridgeShellScreen extends StatelessWidget {
                 ),
               MonoTag(
                 text: controller.ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard
-                    ? 'IPv6 阻断保护'
-                    : 'IPv6 双栈转发',
+                    ? s.tagIpv6Blocked
+                    : s.tagIpv6Allowed,
                 color: MacDesktopPalette.accentSky,
               ),
               MacButton(
-                label: '刷新诊断',
+                label: s.btnSwitchLang,
                 compact: true,
-                icon: CupertinoIcons.refresh,
-                onPressed: controller.refreshDiagnostics,
+                icon: CupertinoIcons.globe,
+                onPressed: controller.toggleLanguage,
               ),
             ],
           ),
@@ -342,14 +355,17 @@ class _SidebarItem extends StatelessWidget {
                   ? MacDesktopPalette.accentSky
                   : MacDesktopPalette.textSecondary,
             ),
-            Text(
-              label,
-              style: TextStyle(
-                color: selected
-                    ? MacDesktopPalette.textPrimary
-                    : MacDesktopPalette.textSecondary,
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            Expanded(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected
+                      ? MacDesktopPalette.textPrimary
+                      : MacDesktopPalette.textSecondary,
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                ),
               ),
             ),
           ],

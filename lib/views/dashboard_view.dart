@@ -1,5 +1,6 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
+import '../l10n/app_strings.dart';
 import '../models/architecture_models.dart';
 import '../state/tun_bridge_controller.dart';
 import '../theme/macos_theme.dart';
@@ -98,7 +99,7 @@ class DashboardView extends StatelessWidget {
             ),
           ),
           MacButton(
-            label: '去开启热点',
+            label: controller.tr.btnEnableHotspot,
             compact: true,
             primary: true,
             onPressed: () => _onToggleWifiHotspot(context, true),
@@ -109,6 +110,7 @@ class DashboardView extends StatelessWidget {
   }
 
   Widget _buildDualSwitchCard(BuildContext context) {
+    final AppStrings s = controller.tr;
     final bool wifiOn = controller.wifiHotspotActive;
     final HotspotLifecycleState vpnState = controller.lifecycleState;
     final bool vpnOn = controller.vpnBridgeActive;
@@ -118,29 +120,29 @@ class DashboardView extends StatelessWidget {
     final (String wifiLabel, Color wifiColor) = wifiOn
         ? (
             vpnOn
-                ? '运行中 (已走 VPN)'
+                ? s.wifiStatusVpn
                 : (controller.directBypassActive
-                    ? '运行中 (跳过宿主机 VPN 直连)'
-                    : '运行中 (普通直连热点)'),
+                    ? s.wifiStatusDirectBypass
+                    : s.wifiStatusPlain),
             MacDesktopPalette.emerald,
           )
-        : ('未开启', MacDesktopPalette.textSecondary);
+        : (s.wifiStatusOff, MacDesktopPalette.textSecondary);
 
     final (String vpnLabel, Color vpnColor) = switch (vpnState) {
       HotspotLifecycleState.stopped => (
           controller.helperInstalled
               ? (controller.directBypassActive
-                  ? '未开启 (内核直连绕过 TUN 中)'
-                  : '未开启 (空闲 0 进程)')
-              : '未安装授权服务',
+                  ? s.vpnStatusBypass
+                  : s.vpnStatusIdle)
+              : s.vpnStatusNotInstalled,
           MacDesktopPalette.textSecondary,
         ),
       HotspotLifecycleState.running => (
-          '透明代理中 (${controller.dedicatedUtunName})',
+          s.vpnStatusRunning(controller.dedicatedUtunName),
           MacDesktopPalette.accentSky,
         ),
       HotspotLifecycleState.killSwitchLocked => (
-          '防泄漏阻断锁定',
+          s.vpnStatusLocked,
           MacDesktopPalette.crimson,
         ),
     };
@@ -192,10 +194,10 @@ class DashboardView extends StatelessWidget {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               spacing: 2,
                               children: [
-                                const Text(
-                                  '1. Wi-Fi 热点（普通直连）',
+                                Text(
+                                  s.switch1Title,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
+                                  style: const TextStyle(
                                     color: MacDesktopPalette.textPrimary,
                                     fontSize: 13,
                                     fontWeight: FontWeight.w600,
@@ -279,10 +281,10 @@ class DashboardView extends StatelessWidget {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               spacing: 2,
                               children: [
-                                const Text(
-                                  '2. 热点走 VPN（内存态无痕转发）',
+                                Text(
+                                  s.switch2Title,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
+                                  style: const TextStyle(
                                     color: MacDesktopPalette.textPrimary,
                                     fontSize: 13,
                                     fontWeight: FontWeight.w600,
@@ -312,8 +314,8 @@ class DashboardView extends StatelessWidget {
                   children: [
                     Text(
                       core != null
-                          ? '代理核心: ${core.clientName} (127.0.0.1:${core.mixedPort})'
-                          : '未检测到 Mihomo / Clash 进程',
+                          ? s.proxyCoreLabel(core.clientName, core.mixedPort)
+                          : s.proxyCoreNotFound,
                       style: const TextStyle(
                         fontFamily: MacDesktopPalette.monoFont,
                         color: MacDesktopPalette.textSecondary,
@@ -323,8 +325,8 @@ class DashboardView extends StatelessWidget {
                     if (!controller.helperInstalled)
                       MacButton(
                         label: controller.isBusyHelperAction
-                            ? '安装中...'
-                            : '安装按需授权服务',
+                            ? s.btnInstalling
+                            : s.btnInstallHelper,
                         compact: true,
                         primary: true,
                         onPressed: controller.isBusyHelperAction
@@ -333,7 +335,7 @@ class DashboardView extends StatelessWidget {
                       )
                     else
                       MacButton(
-                        label: '卸载服务',
+                        label: s.btnUninstallHelper,
                         compact: true,
                         onPressed: controller.isBusyHelperAction
                             ? null
@@ -358,9 +360,9 @@ class DashboardView extends StatelessWidget {
                 child: Text(
                   controller.hostVpnHealth != null
                       ? (controller.hostVpnHealth!.healthy
-                          ? '本机 VPN 正常 (${controller.hostVpnHealth!.rttMs} ms)'
-                          : '本机 VPN 异常 (点击重检)')
-                      : '点击自检本机 VPN',
+                          ? s.hostVpnHealthy(controller.hostVpnHealth!.rttMs)
+                          : s.hostVpnUnhealthy)
+                      : s.hostVpnCheckPrompt,
                   style: TextStyle(
                     color: controller.hostVpnHealth?.healthy == true
                         ? MacDesktopPalette.emerald
@@ -375,7 +377,10 @@ class DashboardView extends StatelessWidget {
                 spacing: 8,
                 children: [
                   Text(
-                    '出口: ${controller.upstreamInterface.isEmpty ? "—" : controller.upstreamInterface} • ${controller.hotspotBridgeInterface}',
+                    s.outboundLabel(
+                      controller.upstreamInterface,
+                      controller.hotspotBridgeInterface,
+                    ),
                     style: const TextStyle(
                       fontFamily: MacDesktopPalette.monoFont,
                       color: MacDesktopPalette.textMuted,
@@ -383,7 +388,7 @@ class DashboardView extends StatelessWidget {
                     ),
                   ),
                   MacButton(
-                    label: '系统共享设置',
+                    label: s.btnSystemSharing,
                     compact: true,
                     onPressed: controller.openSystemSharingPane,
                   ),
@@ -397,6 +402,7 @@ class DashboardView extends StatelessWidget {
   }
 
   Widget _buildThroughputCard() {
+    final AppStrings s = controller.tr;
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -409,9 +415,9 @@ class DashboardView extends StatelessWidget {
             spacing: 8,
             runSpacing: 6,
             children: [
-              const Text(
-                '实时转发吞吐',
-                style: TextStyle(
+              Text(
+                s.throughputTitle,
+                style: const TextStyle(
                   color: MacDesktopPalette.textPrimary,
                   fontSize: 13.5,
                   fontWeight: FontWeight.w600,
@@ -454,12 +460,12 @@ class DashboardView extends StatelessWidget {
             children: [
               MonoTag(
                 text: controller.rateSourceInterface.isEmpty
-                    ? '采样网卡: 初始化中'
-                    : '采样网卡: ${controller.rateSourceInterface} (实时内核计数)',
+                    ? s.rateInit
+                    : s.rateSource(controller.rateSourceInterface),
                 color: MacDesktopPalette.textSecondary,
               ),
               MonoTag(
-                text: 'DNS 映射: ${controller.mapDnsSubnet}',
+                text: s.dnsMapTag(controller.mapDnsSubnet),
                 color: MacDesktopPalette.accentSky,
               ),
             ],
@@ -470,6 +476,7 @@ class DashboardView extends StatelessWidget {
   }
 
   Widget _buildTopologyAndSelfCheckCard() {
+    final AppStrings s = controller.tr;
     final List<PipelineHopInfo> hops = controller.pipelineHops;
     final List<ProtocolCheckItem> checks = controller.protocolChecks;
 
@@ -479,7 +486,7 @@ class DashboardView extends StatelessWidget {
         spacing: 12,
         children: [
           MacSectionTitle(
-            title: '流量转发链路与协议自检',
+            title: s.topologyTitle,
             trailing: MonoTag(
               text: controller.pfAnchorName,
               color: MacDesktopPalette.amber,
@@ -504,7 +511,7 @@ class DashboardView extends StatelessWidget {
             spacing: 10,
             children: [
               for (final ProtocolCheckItem item in checks)
-                Expanded(child: _CompactCheckTile(item: item)),
+                Expanded(child: _CompactCheckTile(item: item, strings: s)),
             ],
           ),
         ],
@@ -513,6 +520,7 @@ class DashboardView extends StatelessWidget {
   }
 
   Widget _buildConnectedDevicesCard() {
+    final AppStrings s = controller.tr;
     final List<HotspotClientLease> clients = controller.connectedClients;
 
     return MacCard(
@@ -521,9 +529,9 @@ class DashboardView extends StatelessWidget {
         spacing: 10,
         children: [
           MacSectionTitle(
-            title: '接入设备 (${clients.length})',
-            trailing: const MonoTag(
-              text: 'DHCP 租约监听: /var/db/dhcpd_leases',
+            title: s.connectedDevicesTitle(clients.length),
+            trailing: MonoTag(
+              text: s.dhcpLeaseTag,
               color: MacDesktopPalette.textMuted,
             ),
           ),
@@ -544,23 +552,23 @@ class DashboardView extends StatelessWidget {
                       bottom: BorderSide(color: MacDesktopPalette.border),
                     ),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
-                      Expanded(flex: 3, child: _TableHead('设备名称')),
-                      Expanded(flex: 2, child: _TableHead('分配 IP')),
-                      Expanded(flex: 3, child: _TableHead('MAC 地址')),
-                      Expanded(flex: 2, child: _TableHead('活跃会话')),
-                      Expanded(flex: 2, child: _TableHead('状态')),
+                      Expanded(flex: 3, child: _TableHead(s.colDeviceName)),
+                      Expanded(flex: 2, child: _TableHead(s.colAssignedIp)),
+                      Expanded(flex: 3, child: _TableHead(s.colMacAddress)),
+                      Expanded(flex: 2, child: _TableHead(s.colActiveSessions)),
+                      Expanded(flex: 2, child: _TableHead(s.colStatus)),
                     ],
                   ),
                 ),
                 if (clients.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 24),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
                     child: Center(
                       child: Text(
-                        '当前暂无热点客户端接入',
-                        style: TextStyle(
+                        s.noDevicesHint,
+                        style: const TextStyle(
                           color: MacDesktopPalette.textMuted,
                           fontSize: 12,
                         ),
@@ -751,20 +759,30 @@ class _CompactHopBox extends StatelessWidget {
 }
 
 class _CompactCheckTile extends StatelessWidget {
-  const _CompactCheckTile({required this.item});
+  const _CompactCheckTile({required this.item, required this.strings});
 
   final ProtocolCheckItem item;
+  final AppStrings strings;
 
   @override
   Widget build(BuildContext context) {
     final (String badge, Color col) = switch (item.state) {
-      ProtocolCheckState.untested => ('待启用', MacDesktopPalette.textMuted),
+      ProtocolCheckState.untested => (
+          strings.checkUntested,
+          MacDesktopPalette.textMuted,
+        ),
       ProtocolCheckState.protectedBlock => (
-          '阻断保护',
+          strings.checkProtected,
           MacDesktopPalette.accentSky,
         ),
-      ProtocolCheckState.passed => ('已接管', MacDesktopPalette.emerald),
-      ProtocolCheckState.failed => ('异常', MacDesktopPalette.crimson),
+      ProtocolCheckState.passed => (
+          strings.checkPassed,
+          MacDesktopPalette.emerald,
+        ),
+      ProtocolCheckState.failed => (
+          strings.checkFailed,
+          MacDesktopPalette.crimson,
+        ),
     };
 
     return Container(

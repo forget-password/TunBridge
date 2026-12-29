@@ -259,5 +259,15 @@ void main() {
     await tester.tap(find.text('核对恢复状态'));
     await tester.pumpAndSettle();
     expect(find.text('基线核对通过'), findsWidgets);
+
+    // Toggle language from Chinese -> English -> Chinese
+    await tester.tap(find.text('EN'));
+    await tester.pumpAndSettle();
+    expect(find.text('Overview'), findsOneWidget);
+    expect(find.text('Network Baseline Snapshots & Verification'), findsOneWidget);
+
+    await tester.tap(find.text('中文'));
+    await tester.pumpAndSettle();
+    expect(find.text('总览'), findsOneWidget);
   });
 }

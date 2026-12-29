@@ -1,5 +1,6 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
+import '../l10n/app_strings.dart';
 import '../models/architecture_models.dart';
 import '../state/tun_bridge_controller.dart';
 import '../theme/macos_theme.dart';
@@ -26,15 +27,16 @@ class DiagnosticsView extends StatelessWidget {
   }
 
   Widget _buildProxyCoresCard() {
+    final AppStrings s = controller.tr;
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 10,
         children: [
-          const MacSectionTitle(
-            title: '代理上游核心 (SOCKS5 Mixed-Port)',
+          MacSectionTitle(
+            title: s.proxyCoresTitle,
             trailing: MonoTag(
-              text: '自动探测',
+              text: s.tagAutoDetect,
               color: MacDesktopPalette.emerald,
             ),
           ),
@@ -45,6 +47,7 @@ class DiagnosticsView extends StatelessWidget {
                 Expanded(
                   child: _CoreSelectorTile(
                     instance: core,
+                    strings: s,
                     selected: core.id == controller.selectedMihomo?.id,
                     onTap: () => controller.selectMihomoInstance(core.id),
                   ),
@@ -57,14 +60,15 @@ class DiagnosticsView extends StatelessWidget {
   }
 
   Widget _buildInterfaceTableCard() {
+    final AppStrings s = controller.tr;
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 10,
         children: [
-          const MacSectionTitle(
-            title: '网络接口拓扑',
-            trailing: MonoTag(text: '动态识别 • 不依赖固定序号'),
+          MacSectionTitle(
+            title: s.ifaceTopologyTitle,
+            trailing: MonoTag(text: s.tagDynamicDetect),
           ),
           Container(
             decoration: BoxDecoration(
@@ -82,13 +86,13 @@ class DiagnosticsView extends StatelessWidget {
                       bottom: BorderSide(color: MacDesktopPalette.border),
                     ),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
-                      Expanded(flex: 2, child: _HeaderCell('接口')),
-                      Expanded(flex: 2, child: _HeaderCell('角色')),
-                      Expanded(flex: 3, child: _HeaderCell('IPv4 / IPv6')),
-                      Expanded(flex: 1, child: _HeaderCell('MTU')),
-                      Expanded(flex: 4, child: _HeaderCell('状态说明')),
+                      Expanded(flex: 2, child: _HeaderCell(s.colInterface)),
+                      Expanded(flex: 2, child: _HeaderCell(s.colRole)),
+                      Expanded(flex: 3, child: _HeaderCell(s.colIpAddrs)),
+                      Expanded(flex: 1, child: _HeaderCell(s.colMtu)),
+                      Expanded(flex: 4, child: _HeaderCell(s.colSummary)),
                     ],
                   ),
                 ),
@@ -117,12 +121,13 @@ class DiagnosticsView extends StatelessWidget {
   }
 
   Widget _buildRiskAuditCard() {
+    final AppStrings s = controller.tr;
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 10,
         children: [
-          const MacSectionTitle(title: '系统路由与 DNS 冲突防护'),
+          MacSectionTitle(title: s.riskAuditTitle),
           for (final DiagnosticRiskItem risk in controller.riskFindings)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -155,7 +160,7 @@ class DiagnosticsView extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          '检测状态: ${risk.currentState}',
+                          s.riskDetectedState(risk.currentState),
                           style: const TextStyle(
                             fontFamily: MacDesktopPalette.monoFont,
                             color: MacDesktopPalette.textMuted,
@@ -163,7 +168,7 @@ class DiagnosticsView extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          '防护策略: ${risk.protectionRule}',
+                          s.riskProtectionRule(risk.protectionRule),
                           style: const TextStyle(
                             color: MacDesktopPalette.textSecondary,
                             fontSize: 11.5,
@@ -184,11 +189,13 @@ class DiagnosticsView extends StatelessWidget {
 class _CoreSelectorTile extends StatelessWidget {
   const _CoreSelectorTile({
     required this.instance,
+    required this.strings,
     required this.selected,
     required this.onTap,
   });
 
   final MihomoInstanceInfo instance;
+  final AppStrings strings;
   final bool selected;
   final VoidCallback onTap;
 
@@ -246,7 +253,9 @@ class _CoreSelectorTile extends StatelessWidget {
                   ),
                 ),
                 StatusPill(
-                  label: instance.isProcessRunning ? '在线' : '未运行',
+                  label: instance.isProcessRunning
+                      ? strings.statusOnline
+                      : strings.statusOffline,
                   color: instance.isProcessRunning
                       ? MacDesktopPalette.emerald
                       : MacDesktopPalette.textMuted,

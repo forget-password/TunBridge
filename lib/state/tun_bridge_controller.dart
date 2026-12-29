@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import '../l10n/app_strings.dart';
 import '../models/architecture_models.dart';
 import '../services/diagnostics_channel.dart';
 import '../services/management_channel.dart';
@@ -33,6 +34,7 @@ class TunBridgeController extends ChangeNotifier {
   HelperStatusInfo? helperStatus;
 
   NavigationSection _currentSection = NavigationSection.overview;
+  AppLanguage _language = AppLanguage.zh;
   HotspotLifecycleState _vpnBridgeState = HotspotLifecycleState.stopped;
   String _helperMode = 'idle';
   Ipv6PolicyMode _ipv6PolicyMode = Ipv6PolicyMode.failClosedGuard;
@@ -81,6 +83,8 @@ class TunBridgeController extends ChangeNotifier {
   final List<DiagnosticLogEntry> _logs = [];
 
   NavigationSection get currentSection => _currentSection;
+  AppLanguage get language => _language;
+  AppStrings get tr => AppStrings(_language);
 
   /// Switch 1: Plain Wi-Fi hotspot (macOS Internet Sharing) status.
   bool get wifiHotspotActive =>
@@ -100,7 +104,7 @@ class TunBridgeController extends ChangeNotifier {
   String get hotspotResumeBanner => _hotspotResumeBanner;
   String get logFilterSubsystem => _logFilterSubsystem;
   String get dedicatedUtunName =>
-      activeUtunName.isNotEmpty ? activeUtunName : 'utun (按需分配)';
+      activeUtunName.isNotEmpty ? activeUtunName : tr.utunOnDemandLabel;
   List<TrafficSample> get samples => List.unmodifiable(_samples);
   List<NetworkInterfaceInfo> get interfaces => List.unmodifiable(_interfaces);
   List<MihomoInstanceInfo> get mihomoInstances =>
@@ -148,6 +152,8 @@ class TunBridgeController extends ChangeNotifier {
       _sharingControlMode = prefs.autoStartMode;
       _lastHotspotWanted = prefs.lastHotspotWanted;
       _lastVpnBridgeWanted = prefs.lastVpnBridgeWanted;
+      _language =
+          prefs.language == 'en' ? AppLanguage.en : AppLanguage.zh;
       notifyListeners();
     } catch (_) {}
   }
@@ -718,36 +724,43 @@ class TunBridgeController extends ChangeNotifier {
     final bool vpnStopped = _vpnBridgeState == HotspotLifecycleState.stopped;
     final bool locked =
         _vpnBridgeState == HotspotLifecycleState.killSwitchLocked;
+    final AppStrings s = tr;
 
     return [
       PipelineHopInfo(
-        label: 'Wi-Fi 热点网桥',
+        label: s.hopHotspotBridge,
         endpoint: '$hotspotBridgeInterface ($hotspotGatewayIp)',
         health: wifiHotspotActive ? NodeHealth.healthy : NodeHealth.idle,
       ),
       PipelineHopInfo(
-        label: 'PF 内存子锚点',
-        endpoint: vpnStopped ? '未加载 (直连热点)' : '050.tunbridge',
-        health: vpnStopped ? NodeHealth.idle : NodeHealth.healthy,
+        label: s.hopPfAnchor,
+        endpoint: vpnStopped
+            ? (directBypassActive ? s.hopPfBypass : s.hopPfIdle)
+            : '050.tunbridge',
+        health: (vpnStopped && !directBypassActive)
+            ? NodeHealth.idle
+            : NodeHealth.healthy,
       ),
       PipelineHopInfo(
-        label: 'Go 专属隧道',
-        endpoint: vpnStopped ? '空闲 (0 进程)' : '$dedicatedUtunName • mapdns',
+        label: s.hopGoTunnel,
+        endpoint: vpnStopped
+            ? (directBypassActive ? s.hopGoBypass : s.hopGoIdle)
+            : '$dedicatedUtunName • mapdns',
         health: vpnStopped
             ? NodeHealth.idle
             : (locked ? NodeHealth.warning : NodeHealth.healthy),
       ),
       PipelineHopInfo(
-        label: core?.clientName ?? '未检测到代理',
-        endpoint: core != null ? '127.0.0.1:${core.mixedPort}' : '端口离线',
+        label: core?.clientName ?? s.hopNoProxy,
+        endpoint: core != null ? '127.0.0.1:${core.mixedPort}' : s.hopPortOffline,
         health: (core == null || !core.isProcessRunning || locked)
             ? NodeHealth.blocked
             : NodeHealth.healthy,
       ),
       PipelineHopInfo(
-        label: '物理出口守卫',
+        label: s.hopOutboundGuard,
         endpoint: upstreamInterface.isEmpty
-            ? '未连接'
+            ? s.hopDisconnected
             : '$upstreamInterface ($upstreamIp)',
         health: locked
             ? NodeHealth.blocked
@@ -763,33 +776,34 @@ class TunBridgeController extends ChangeNotifier {
     final bool locked =
         _vpnBridgeState == HotspotLifecycleState.killSwitchLocked;
     final int port = selectedMihomo?.mixedPort ?? 0;
+    final AppStrings s = tr;
     return [
       ProtocolCheckItem(
-        name: 'TCP 代理',
-        routeHint: port > 0 ? 'SOCKS5 CONNECT :$port' : '等待代理端口',
+        name: s.protoTcp,
+        routeHint: port > 0 ? 'SOCKS5 CONNECT :$port' : s.protoWaitPort,
         state: locked
             ? ProtocolCheckState.protectedBlock
             : (running ? ProtocolCheckState.passed : ProtocolCheckState.untested),
       ),
       ProtocolCheckItem(
-        name: 'UDP / QUIC',
+        name: s.protoUdp,
         routeHint: 'SOCKS5 UDP ASSOCIATE',
         state: locked
             ? ProtocolCheckState.protectedBlock
             : (running ? ProtocolCheckState.passed : ProtocolCheckState.untested),
       ),
       ProtocolCheckItem(
-        name: 'DNS 防泄漏',
+        name: s.protoDns,
         routeHint: 'mapdns $mapDnsSubnet',
         state: locked
             ? ProtocolCheckState.protectedBlock
             : (running ? ProtocolCheckState.passed : ProtocolCheckState.untested),
       ),
       ProtocolCheckItem(
-        name: 'IPv6 保护',
+        name: s.protoIpv6,
         routeHint: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard
-            ? 'PF 阻断非链路本地 IPv6'
-            : '双栈放行模式',
+            ? s.protoIpv6BlockHint
+            : s.protoIpv6PassHint,
         state: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard
             ? ProtocolCheckState.protectedBlock
             : ProtocolCheckState.untested,
@@ -848,6 +862,13 @@ tunnel:
   device: $dedicatedUtunName ($dedicatedUtunLocalIp <-> $dedicatedUtunPeerIp, MTU 1400)
   upstream_socks5: 127.0.0.1:$port
   mapdns: $dedicatedUtunPeerIp:53 -> $mapDnsSubnet''';
+  }
+
+  Future<void> toggleLanguage() async {
+    _language =
+        _language == AppLanguage.zh ? AppLanguage.en : AppLanguage.zh;
+    notifyListeners();
+    await _persistPrefs();
   }
 
   void selectSection(NavigationSection section) {
@@ -959,6 +980,7 @@ tunnel:
         autoStartMode: _sharingControlMode,
         lastHotspotWanted: _lastHotspotWanted,
         lastVpnBridgeWanted: _lastVpnBridgeWanted,
+        language: _language == AppLanguage.en ? 'en' : 'zh',
       );
     } catch (_) {}
   }

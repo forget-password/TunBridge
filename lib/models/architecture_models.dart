@@ -286,12 +286,14 @@ class AutoResumePreferences {
     required this.autoStartMode,
     required this.lastHotspotWanted,
     required this.lastVpnBridgeWanted,
+    required this.language,
   });
 
   final bool autoResumeEnabled;
   final InternetSharingControlMode autoStartMode;
   final bool lastHotspotWanted;
   final bool lastVpnBridgeWanted;
+  final String language;
 }
 
 class HelperStatusInfo {

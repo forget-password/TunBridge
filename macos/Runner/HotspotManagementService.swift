@@ -12,6 +12,7 @@ final class HotspotManagementService {
     static let autoStartMode = "tunbridge.autoStartMode"
     static let lastHotspotWanted = "tunbridge.lastHotspotWanted"
     static let lastVpnBridgeWanted = "tunbridge.lastVpnBridgeWanted"
+    static let language = "tunbridge.language"
   }
 
   init(snapshotManager: SystemSnapshotManager) {
@@ -25,11 +26,13 @@ final class HotspotManagementService {
     let mode = defaults.string(forKey: PrefKey.autoStartMode) ?? "guided"
     let lastHotspot = defaults.bool(forKey: PrefKey.lastHotspotWanted)
     let lastVpn = defaults.bool(forKey: PrefKey.lastVpnBridgeWanted)
+    let language = defaults.string(forKey: PrefKey.language) ?? "zh"
     return [
       "autoResumeEnabled": autoResume,
       "autoStartMode": mode,
       "lastHotspotWanted": lastHotspot,
       "lastVpnBridgeWanted": lastVpn,
+      "language": language,
     ]
   }
 
@@ -45,6 +48,9 @@ final class HotspotManagementService {
     }
     if let v = args["lastVpnBridgeWanted"] as? Bool {
       defaults.set(v, forKey: PrefKey.lastVpnBridgeWanted)
+    }
+    if let v = args["language"] as? String {
+      defaults.set(v, forKey: PrefKey.language)
     }
     return loadPreferences()
   }

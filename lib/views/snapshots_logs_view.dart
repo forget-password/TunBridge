@@ -1,5 +1,6 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
+import '../l10n/app_strings.dart';
 import '../models/architecture_models.dart';
 import '../state/tun_bridge_controller.dart';
 import '../theme/macos_theme.dart';
@@ -27,6 +28,7 @@ class SnapshotsLogsView extends StatelessWidget {
   }
 
   Widget _buildSnapshotsCard() {
+    final AppStrings s = controller.tr;
     final BaselineVerificationReport? verify = controller.latestVerification;
 
     return MacCard(
@@ -40,9 +42,9 @@ class SnapshotsLogsView extends StatelessWidget {
             spacing: 10,
             runSpacing: 6,
             children: [
-              const Text(
-                '网络配置快照与基线还原记录',
-                style: TextStyle(
+              Text(
+                s.snapshotsTitle,
+                style: const TextStyle(
                   color: MacDesktopPalette.textSecondary,
                   fontSize: 11.5,
                   fontWeight: FontWeight.w600,
@@ -53,13 +55,13 @@ class SnapshotsLogsView extends StatelessWidget {
                 spacing: 8,
                 children: [
                   MacButton(
-                    label: '保存基线快照',
+                    label: s.btnSaveSnapshot,
                     compact: true,
                     icon: CupertinoIcons.camera,
                     onPressed: controller.captureManualSnapshot,
                   ),
                   MacButton(
-                    label: '核对恢复状态',
+                    label: s.btnVerifyBaseline,
                     compact: true,
                     primary: true,
                     icon: CupertinoIcons.checkmark_shield,
@@ -180,7 +182,9 @@ class SnapshotsLogsView extends StatelessWidget {
                             ),
                           ),
                           StatusPill(
-                            label: snap.restoredCleanly ? '基线一致' : '会话运行中',
+                            label: snap.restoredCleanly
+                                ? s.snapClean
+                                : s.snapActive,
                             color: snap.restoredCleanly
                                 ? MacDesktopPalette.emerald
                                 : MacDesktopPalette.amber,
@@ -206,6 +210,7 @@ class SnapshotsLogsView extends StatelessWidget {
   }
 
   Widget _buildConsoleCard() {
+    final AppStrings s = controller.tr;
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -217,9 +222,9 @@ class SnapshotsLogsView extends StatelessWidget {
             spacing: 10,
             runSpacing: 6,
             children: [
-              const Text(
-                '系统与审计日志',
-                style: TextStyle(
+              Text(
+                s.logsTitle,
+                style: const TextStyle(
                   color: MacDesktopPalette.textSecondary,
                   fontSize: 11.5,
                   fontWeight: FontWeight.w600,

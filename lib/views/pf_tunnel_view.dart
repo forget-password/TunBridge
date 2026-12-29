@@ -1,6 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import '../l10n/app_strings.dart';
 import '../models/architecture_models.dart';
 import '../state/tun_bridge_controller.dart';
 import '../theme/macos_theme.dart';
@@ -19,7 +20,7 @@ class PfTunnelView extends StatelessWidget {
       SnackBar(
         backgroundColor: MacDesktopPalette.cardAltBg,
         content: Text(
-          '已复制 $label',
+          controller.tr.copiedToast(label),
           style: const TextStyle(
             color: MacDesktopPalette.textPrimary,
             fontSize: 12,
@@ -32,6 +33,7 @@ class PfTunnelView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final AppStrings s = controller.tr;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 14,
@@ -39,18 +41,20 @@ class PfTunnelView extends StatelessWidget {
         _buildPreferencesCard(),
         _buildConfigViewer(
           context: context,
-          title: 'PF 内存子锚点规则 (${controller.pfAnchorName})',
+          title: s.pfRulesTitle(controller.pfAnchorName),
           tag: controller.vpnBridgeActive
-              ? '已加载 VPN 转发规则'
+              ? s.pfTagVpn
               : (controller.directBypassActive
-                  ? '已加载直连绕过 TUN 规则'
-                  : '预览 (0 磁盘修改)'),
+                  ? s.pfTagBypass
+                  : s.pfTagPreview),
           code: controller.generatedPfAnchorRules,
         ),
         _buildConfigViewer(
           context: context,
-          title: 'Go 按需唤醒引擎 (tunbridge-helper)',
-          tag: controller.helperInstalled ? '按需唤醒 (空闲 0 进程)' : '未安装授权服务',
+          title: s.goEngineTitle,
+          tag: controller.helperInstalled
+              ? s.goTagInstalled
+              : s.goTagNotInstalled,
           code: controller.generatedGoEngineSummary,
         ),
       ],
@@ -58,6 +62,7 @@ class PfTunnelView extends StatelessWidget {
   }
 
   Widget _buildPreferencesCard() {
+    final AppStrings s = controller.tr;
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -72,18 +77,18 @@ class PfTunnelView extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   spacing: 8,
                   children: [
-                    const MacSectionTitle(title: 'IPv6 流量策略'),
+                    MacSectionTitle(title: s.ipv6PolicyTitle),
                     _CompactRadioRow(
-                      title: '防泄漏阻断模式 (默认)',
-                      subtitle: '拦截非链路本地 IPv6 与系统 NAT64 直连旁路',
+                      title: s.ipv6BlockTitle,
+                      subtitle: s.ipv6BlockDesc,
                       selected: controller.ipv6PolicyMode ==
                           Ipv6PolicyMode.failClosedGuard,
                       onTap: () => controller
                           .setIpv6PolicyMode(Ipv6PolicyMode.failClosedGuard),
                     ),
                     _CompactRadioRow(
-                      title: 'IPv6 放行模式',
-                      subtitle: '保留本地链路 IPv6，不强制阻断热点 IPv6 流量',
+                      title: s.ipv6PassTitle,
+                      subtitle: s.ipv6PassDesc,
                       selected: controller.ipv6PolicyMode ==
                           Ipv6PolicyMode.dualStackSocks,
                       onTap: () => controller
@@ -101,9 +106,9 @@ class PfTunnelView extends StatelessWidget {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          '下次启动自动恢复',
-                          style: TextStyle(
+                        Text(
+                          s.autoResumeTitle,
+                          style: const TextStyle(
                             color: MacDesktopPalette.textPrimary,
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -117,10 +122,8 @@ class PfTunnelView extends StatelessWidget {
                       ],
                     ),
                     _CompactRadioRow(
-                      title: '方式 1：零配置改动（默认，推荐）',
-                      subtitle:
-                          '热点在线时全自动恢复 VPN 转发，热点未开时弹窗一键跳转系统设置。',
-                          // 绝不修改 com.apple.nat.plist；
+                      title: s.mode1Title,
+                      subtitle: s.mode1Desc,
                       selected: controller.sharingControlMode ==
                           InternetSharingControlMode.deepLinkAssist,
                       onTap: () => controller.setSharingControlMode(
@@ -128,9 +131,8 @@ class PfTunnelView extends StatelessWidget {
                       ),
                     ),
                     _CompactRadioRow(
-                      title: '方式 2：实验性自动拉起热点（可选）',
-                      subtitle:
-                          '尝试通过授权服务自动拉起互联网共享（会修改系统 nat.plist，失败自动降级跳转系统设置）。',
+                      title: s.mode2Title,
+                      subtitle: s.mode2Desc,
                       selected: controller.sharingControlMode ==
                           InternetSharingControlMode.experimentalAutoStart,
                       onTap: () => controller.setSharingControlMode(
@@ -182,7 +184,7 @@ class PfTunnelView extends StatelessWidget {
                 ),
               ),
               MacButton(
-                label: '复制',
+                label: controller.tr.btnCopy,
                 compact: true,
                 icon: CupertinoIcons.doc_on_doc,
                 onPressed: () => _copy(context, title, code),
