@@ -101,6 +101,7 @@ class TunBridgeController extends ChangeNotifier {
   HotspotLifecycleState get lifecycleState => _vpnBridgeState;
   bool get vpnBridgeActive => _vpnBridgeState != HotspotLifecycleState.stopped;
   bool get directBypassActive => _helperMode == 'direct_bypass';
+  bool get lanBridgeActive => _helperMode == 'lan_bridge';
   bool get helperInstalled => helperStatus?.installed ?? false;
   bool get helperNeedsUpdate => helperStatus?.needsUpdate ?? false;
   bool get isBusyHelperAction => _busyHelperAction;
@@ -286,8 +287,8 @@ class TunBridgeController extends ChangeNotifier {
     } else {
       _lastHotspotWanted = false;
       await _persistPrefs();
-      // If VPN bridge or direct bypass is running, stop it cleanly first before closing Wi-Fi hotspot
-      if (vpnBridgeActive || directBypassActive) {
+      // If VPN bridge, direct bypass, or LAN bridge is running, stop it cleanly first before closing Wi-Fi hotspot
+      if (vpnBridgeActive || directBypassActive || lanBridgeActive) {
         await _stopHelperCompletely();
       }
       await openSystemSharingPane();
@@ -386,6 +387,30 @@ class TunBridgeController extends ChangeNotifier {
               message: res.message,
             );
           }
+          await refreshDiagnostics();
+          return null;
+        }
+
+        if (wifiHotspotActive &&
+            helperInstalled &&
+            !helperNeedsUpdate &&
+            upstreamInterface.isNotEmpty &&
+            upstreamInterface != 'en0') {
+          final HelperActionResult res = await managementClient.startLanBridge(
+            bridgeIf: hotspotBridgeInterface,
+            bridgeSubnet: hotspotSubnet,
+            upstreamIf: upstreamInterface,
+          );
+          _vpnBridgeState = HotspotLifecycleState.stopped;
+          activeUtunName = '';
+          activePfRules = '';
+          _helperMode = res.succeeded ? 'lan_bridge' : 'idle';
+          _appendLog(
+            timestamp: _formattedTime(),
+            subsystem: 'AUDIT',
+            severity: LogSeverity.audit,
+            message: '已关闭 VPN 转发并保留热点跨网卡局域网互联桥接（0 PF 改动）',
+          );
           await refreshDiagnostics();
           return null;
         }
@@ -679,6 +704,10 @@ class TunBridgeController extends ChangeNotifier {
           _vpnBridgeState = HotspotLifecycleState.stopped;
           activeUtunName = '';
           activePfRules = hs.activeRules;
+        } else if (hs.running && hs.mode == 'lan_bridge') {
+          _vpnBridgeState = HotspotLifecycleState.stopped;
+          activeUtunName = '';
+          activePfRules = '';
         } else {
           if (_vpnBridgeState != HotspotLifecycleState.stopped) {
             _vpnBridgeState = HotspotLifecycleState.stopped;
@@ -688,9 +717,10 @@ class TunBridgeController extends ChangeNotifier {
         }
       } catch (_) {}
 
-      // Auto-manage direct bypass when Wi-Fi hotspot is ON, VPN switch is OFF, and host TUN is active
+      // Auto-manage direct bypass / LAN collaboration bridge when Wi-Fi hotspot is ON and VPN switch is OFF
       if (!_busyHelperAction) {
-        if (!wifiHotspotActive && (vpnBridgeActive || directBypassActive)) {
+        if (!wifiHotspotActive &&
+            (vpnBridgeActive || directBypassActive || lanBridgeActive)) {
           await _stopHelperCompletely();
         } else if (wifiHotspotActive &&
             !vpnBridgeActive &&
@@ -702,9 +732,17 @@ class TunBridgeController extends ChangeNotifier {
             upstreamGateway.isNotEmpty) {
           await _enableDirectBypassSilently();
         } else if (wifiHotspotActive &&
-            directBypassActive &&
+            !vpnBridgeActive &&
             !(hotspotRuntime?.hostTunActive ?? false)) {
-          await _stopHelperCompletely();
+          if (helperInstalled &&
+              !helperNeedsUpdate &&
+              !lanBridgeActive &&
+              upstreamInterface.isNotEmpty &&
+              upstreamInterface != 'en0') {
+            await _enableLanBridgeSilently();
+          } else if (directBypassActive) {
+            await _stopHelperCompletely();
+          }
         }
       }
 
@@ -999,11 +1037,12 @@ rdr pass on \$bridge_if inet proto { tcp, udp } from \$hotspot_net to any port 5
 $ipv6Rules
 
 pass in quick on \$bridge_if inet proto udp from any port = 68 to any port = 67
-pass quick on \$bridge_if inet from \$hotspot_net to { \$hotspot_net, 224.0.0.0/4, 255.255.255.255 } no state
+pass quick on \$bridge_if inet from { \$hotspot_net, (\$upstream_if) } to { \$hotspot_net, (\$upstream_if), 224.0.0.0/4, 255.255.255.255 } no state
 pass in quick on \$bridge_if inet proto icmp all icmp-type { echoreq, unreach }
 pass in quick on \$bridge_if route-to (\$utun_h $dedicatedUtunPeerIp) inet proto { tcp, udp, icmp } from \$hotspot_net to ! \$hotspot_net tag HOTSPOT_CLIENT keep state
 pass on \$utun_h all keep state
 
+pass out quick on \$upstream_if route-to \$bridge_if inet from (\$upstream_if) to \$hotspot_net no state
 block drop out quick on \$upstream_if tagged HOTSPOT_CLIENT''';
   }
 
@@ -1021,7 +1060,8 @@ tunnel:
   engine: Go gVisor netstack (embedded single binary)
   device: $dedicatedUtunName ($dedicatedUtunLocalIp <-> $dedicatedUtunPeerIp, MTU 1400)
   upstream_socks5: 127.0.0.1:$port
-  mapdns: $dedicatedUtunPeerIp:53 -> $mapDnsSubnet''';
+  mapdns: $dedicatedUtunPeerIp:53 -> $mapDnsSubnet
+  mdns_collab_bridge: loopback-only allowlisted (_lyra-mdns/_miplay/_airplay/_adb)''';
   }
 
   Future<void> toggleLanguage() async {
@@ -1111,6 +1151,30 @@ tunnel:
           timestamp: _formattedTime(),
           subsystem: 'AUDIT',
           severity: LogSeverity.audit,
+          message: res.message,
+        );
+      }
+    } finally {
+      _busyHelperAction = false;
+    }
+  }
+
+  Future<void> _enableLanBridgeSilently() async {
+    if (_busyHelperAction) return;
+    _busyHelperAction = true;
+    try {
+      final HelperActionResult res = await managementClient.startLanBridge(
+        bridgeIf: hotspotBridgeInterface,
+        bridgeSubnet: hotspotSubnet,
+        upstreamIf: upstreamInterface,
+      );
+      if (res.succeeded) {
+        _helperMode = 'lan_bridge';
+        activePfRules = '';
+        _appendLog(
+          timestamp: _formattedTime(),
+          subsystem: 'CORE',
+          severity: LogSeverity.info,
           message: res.message,
         );
       }

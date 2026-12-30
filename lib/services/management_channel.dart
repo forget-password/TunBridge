@@ -208,6 +208,26 @@ class ManagementChannelClient {
     return _parseHelperAction(raw);
   }
 
+  Future<HelperActionResult> startLanBridge({
+    required String bridgeIf,
+    required String bridgeSubnet,
+    required String upstreamIf,
+  }) async {
+    final Map<Object?, Object?>? raw = await _channel
+        .invokeMethod<Map<Object?, Object?>>(
+          'startLanBridge',
+          <String, Object>{
+            'bridgeIf': bridgeIf,
+            'bridgeSubnet': bridgeSubnet,
+            'upstreamIf': upstreamIf,
+          },
+        );
+    if (raw == null) {
+      throw StateError('startLanBridge returned empty payload');
+    }
+    return _parseHelperAction(raw);
+  }
+
   Future<HelperActionResult> stopVpnBridge() async {
     final Map<Object?, Object?>? raw = await _channel
         .invokeMethod<Map<Object?, Object?>>('stopVpnBridge');

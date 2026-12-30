@@ -26,6 +26,12 @@ type DirectRuleConfig struct {
 	BridgeSubnet string
 }
 
+type LanBridgeRuleConfig struct {
+	UpstreamIf   string
+	BridgeIf     string
+	BridgeSubnet string
+}
+
 var tokenRegexp = regexp.MustCompile(`Token\s*:\s*([0-9]+)`)
 
 func GenerateRules(cfg RuleConfig) string {
@@ -51,11 +57,12 @@ rdr pass on $bridge_if inet proto { tcp, udp } from $hotspot_net to any port 53 
 %s
 
 pass in quick on $bridge_if inet proto udp from any port = 68 to any port = 67
-pass quick on $bridge_if inet from $hotspot_net to { $hotspot_net, 224.0.0.0/4, 255.255.255.255 } no state
+pass quick on $bridge_if inet from { $hotspot_net, ($upstream_if) } to { $hotspot_net, ($upstream_if), 224.0.0.0/4, 255.255.255.255 } no state
 pass in quick on $bridge_if inet proto icmp all icmp-type { echoreq, unreach }
 pass in quick on $bridge_if route-to ($utun_h %s) inet proto { tcp, udp, icmp } from $hotspot_net to ! $hotspot_net tag HOTSPOT_CLIENT keep state
 pass on $utun_h all keep state
 
+pass out quick on $upstream_if route-to $bridge_if inet from ($upstream_if) to $hotspot_net no state
 block drop out quick on $upstream_if tagged HOTSPOT_CLIENT
 `,
 		AnchorName,
@@ -84,10 +91,11 @@ scrub on $bridge_if all max-mss 1360 fragment reassemble
 nat on $upstream_if inet from $hotspot_net to any -> ($upstream_if)
 
 pass in quick on $bridge_if inet proto udp from any port = 68 to any port = 67
-pass quick on $bridge_if inet from $hotspot_net to { $hotspot_net, 224.0.0.0/4, 255.255.255.255 } no state
+pass quick on $bridge_if inet from { $hotspot_net, ($upstream_if) } to { $hotspot_net, ($upstream_if), 224.0.0.0/4, 255.255.255.255 } no state
 pass quick on $bridge_if inet6 from { ::, fe80::/10 } to { fe80::/10, ff02::/16 } no state
 pass in quick on $bridge_if inet proto icmp all icmp-type { echoreq, unreach }
 pass in quick on $bridge_if route-to ($upstream_if $upstream_gw) inet from $hotspot_net to ! $hotspot_net keep state
+pass out quick on $upstream_if route-to $bridge_if inet from ($upstream_if) to $hotspot_net no state
 `,
 		AnchorName,
 		cfg.UpstreamIf,
@@ -97,7 +105,26 @@ pass in quick on $bridge_if route-to ($upstream_if $upstream_gw) inet from $hots
 	)
 }
 
-func applyRules(rules string) (token string, err error) {
+// GenerateLanBridgeRules generates a minimal memory-only PF rule so local collaboration
+// apps (e.g. Xiaomi HyperConnect KCP) that force outbound packets onto $upstream_if via
+// IP_PKTINFO are transparently redirected onto $bridge_if to reach hotspot devices.
+func GenerateLanBridgeRules(cfg LanBridgeRuleConfig) string {
+	return fmt.Sprintf(`# Memory-only PF sub-anchor (Cross-NIC LAN Collaboration): %s
+upstream_if = "%s"
+bridge_if = "%s"
+hotspot_net = "%s"
+
+pass quick on $bridge_if inet from { $hotspot_net, ($upstream_if) } to { $hotspot_net, ($upstream_if), 224.0.0.0/4, 255.255.255.255 } no state
+pass out quick on $upstream_if route-to $bridge_if inet from ($upstream_if) to $hotspot_net no state
+`,
+		AnchorName,
+		cfg.UpstreamIf,
+		cfg.BridgeIf,
+		cfg.BridgeSubnet,
+	)
+}
+
+func applyRules(rules string, bridgeSubnet string) (token string, err error) {
 	enableCmd := exec.Command("/sbin/pfctl", "-E")
 	enableOut, enableErr := enableCmd.CombinedOutput()
 	if enableErr != nil {
@@ -113,20 +140,30 @@ func applyRules(rules string) (token string, err error) {
 		_ = Flush(token)
 		return "", fmt.Errorf("pfctl load anchor failed: %w (%s)", loadErr, strings.TrimSpace(string(out)))
 	}
+	if bridgeSubnet != "" {
+		_ = exec.Command("/sbin/pfctl", "-k", "0.0.0.0/0", "-k", bridgeSubnet).Run()
+	}
 	return token, nil
 }
 
 // Apply loads memory-only VPN tunnel rules into AnchorName without touching /etc/pf.conf.
 func Apply(cfg RuleConfig) (token string, rules string, err error) {
 	rules = GenerateRules(cfg)
-	token, err = applyRules(rules)
+	token, err = applyRules(rules, cfg.BridgeSubnet)
 	return token, rules, err
 }
 
 // ApplyDirectBypass loads memory-only direct bypass rules into AnchorName without touching /etc/pf.conf.
 func ApplyDirectBypass(cfg DirectRuleConfig) (token string, rules string, err error) {
 	rules = GenerateDirectBypassRules(cfg)
-	token, err = applyRules(rules)
+	token, err = applyRules(rules, cfg.BridgeSubnet)
+	return token, rules, err
+}
+
+// ApplyLanBridge loads minimal memory-only cross-NIC LAN collaboration routing rules into AnchorName.
+func ApplyLanBridge(cfg LanBridgeRuleConfig) (token string, rules string, err error) {
+	rules = GenerateLanBridgeRules(cfg)
+	token, err = applyRules(rules, cfg.BridgeSubnet)
 	return token, rules, err
 }
 

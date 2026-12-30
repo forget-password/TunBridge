@@ -13,6 +13,7 @@ void main() {
   bool helperNeedsUpdate = true;
   bool vpnRunning = false;
   bool directBypassRunning = false;
+  bool lanBridgeRunning = false;
   bool bridgeUp = true;
   bool adbConnected = false;
   String lastPairedCode = '';
@@ -22,6 +23,7 @@ void main() {
     helperNeedsUpdate = true;
     vpnRunning = false;
     directBypassRunning = false;
+    lanBridgeRunning = false;
     bridgeUp = true;
     adbConnected = false;
     lastPairedCode = '';
@@ -77,10 +79,12 @@ void main() {
           return <String, Object>{
             'installed': helperInstalled,
             'needsUpdate': helperNeedsUpdate,
-            'running': vpnRunning || directBypassRunning,
+            'running': vpnRunning || directBypassRunning || lanBridgeRunning,
             'mode': vpnRunning
                 ? 'vpn'
-                : (directBypassRunning ? 'direct_bypass' : 'idle'),
+                : (directBypassRunning
+                    ? 'direct_bypass'
+                    : (lanBridgeRunning ? 'lan_bridge' : 'idle')),
             'killSwitchLocked': false,
             'utunName': vpnRunning ? 'utun9' : '',
             'pfAnchor': 'com.apple/050.tunbridge',
@@ -111,9 +115,25 @@ void main() {
             'socksPort': 0,
             'message': '已启用热点直连跳过宿主机 VPN',
           };
+        case 'startLanBridge':
+          vpnRunning = false;
+          directBypassRunning = false;
+          lanBridgeRunning = true;
+          return <String, Object>{
+            'succeeded': true,
+            'running': true,
+            'mode': 'lan_bridge',
+            'killSwitchLocked': false,
+            'utunName': '',
+            'pfAnchor': 'com.apple/050.tunbridge',
+            'activeRules': '',
+            'socksPort': 0,
+            'message': '已启用热点跨网卡局域网互联桥接',
+          };
         case 'startVpnBridge':
           vpnRunning = true;
           directBypassRunning = false;
+          lanBridgeRunning = false;
           return <String, Object>{
             'succeeded': true,
             'running': true,
@@ -128,6 +148,7 @@ void main() {
         case 'stopVpnBridge':
           vpnRunning = false;
           directBypassRunning = false;
+          lanBridgeRunning = false;
           return <String, Object>{
             'succeeded': true,
             'running': false,
@@ -354,6 +375,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('下次启动自动恢复'), findsOneWidget);
     expect(find.textContaining('224.0.0.0/4'), findsOneWidget);
+    expect(find.textContaining('(\$upstream_if)'), findsOneWidget);
+    expect(find.textContaining('route-to \$bridge_if'), findsOneWidget);
+    expect(find.textContaining('mdns_collab_bridge'), findsOneWidget);
     expect(find.textContaining('ff02::/16'), findsOneWidget);
     expect(find.textContaining('方式 1：零配置改动'), findsOneWidget);
     expect(find.textContaining('方式 2：实验性自动拉起热点'), findsOneWidget);

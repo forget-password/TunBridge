@@ -380,6 +380,85 @@ final class HelperClientService {
     ]
   }
 
+  func startLanBridge(
+    bridgeIf: String,
+    bridgeSubnet: String,
+    upstreamIf: String
+  ) -> [String: Any] {
+    guard isInstalled else {
+      return [
+        "succeeded": false,
+        "running": false,
+        "mode": "idle",
+        "message": "尚未安装按需授权服务",
+      ]
+    }
+
+    if !isConnected {
+      let fd = connectUnixSocket(path: Self.socketPath)
+      guard fd >= 0 else {
+        return [
+          "succeeded": false,
+          "running": false,
+          "mode": "idle",
+          "message": "无法连接 \(Self.socketPath)",
+        ]
+      }
+      lock.lock()
+      activeFd = fd
+      lock.unlock()
+    }
+
+    let req: [String: Any] = [
+      "action": "start_lan_bridge",
+      "bridgeIf": bridgeIf,
+      "bridgeSubnet": bridgeSubnet,
+      "upstreamIf": upstreamIf,
+    ]
+
+    guard let resp = sendOnPersistentConnection(req) else {
+      closePersistentConnection()
+      return [
+        "succeeded": false,
+        "running": false,
+        "mode": "idle",
+        "message": "tunbridge-helper 启动跨网卡互联桥接无响应",
+      ]
+    }
+
+    let ok = resp["ok"] as? Bool ?? false
+    let running = resp["running"] as? Bool ?? false
+
+    if !ok || !running {
+      closePersistentConnection()
+      return [
+        "succeeded": false,
+        "running": false,
+        "mode": "idle",
+        "message": resp["message"] as? String ?? "启用热点跨网卡互联桥接失败",
+      ]
+    }
+
+    lock.lock()
+    lastUtunName = ""
+    lastActiveRules = ""
+    lastKillSwitchLocked = false
+    lastSocksPort = 0
+    lock.unlock()
+
+    return [
+      "succeeded": true,
+      "running": true,
+      "mode": "lan_bridge",
+      "killSwitchLocked": false,
+      "utunName": "",
+      "pfAnchor": resp["pfAnchor"] as? String ?? "com.apple/050.tunbridge",
+      "activeRules": "",
+      "socksPort": 0,
+      "message": resp["message"] as? String ?? "已启用热点跨网卡局域网互联桥接",
+    ]
+  }
+
   func stopVpnBridge() -> [String: Any] {
     var msg = "热点转发已停止"
     if isConnected {

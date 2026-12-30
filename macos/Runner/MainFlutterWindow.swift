@@ -176,6 +176,20 @@ class MainFlutterWindow: NSWindow {
             result(res)
           }
         }
+      case "startLanBridge":
+        let bridgeIf = args["bridgeIf"] as? String ?? "bridge100"
+        let bridgeSubnet = args["bridgeSubnet"] as? String ?? "192.168.2.0/24"
+        let upstreamIf = args["upstreamIf"] as? String ?? ""
+        self.diagnosticsQueue.async {
+          let res = self.helperClient.startLanBridge(
+            bridgeIf: bridgeIf,
+            bridgeSubnet: bridgeSubnet,
+            upstreamIf: upstreamIf
+          )
+          DispatchQueue.main.async {
+            result(res)
+          }
+        }
       case "stopVpnBridge":
         self.diagnosticsQueue.async {
           let res = self.helperClient.stopVpnBridge()

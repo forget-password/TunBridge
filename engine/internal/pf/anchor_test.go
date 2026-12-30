@@ -44,8 +44,9 @@ func TestGenerateRulesFailClosed(t *testing.T) {
 		`rdr pass on $bridge_if inet proto { tcp, udp } from $hotspot_net to any port 53 -> 10.255.255.2 port 53`,
 		`pass quick on $bridge_if inet6 from { ::, fe80::/10 } to { fe80::/10, ff02::/16 } no state`,
 		`block return-icmp6 in quick on $bridge_if inet6 all tag HOTSPOT_CLIENT`,
-		`pass quick on $bridge_if inet from $hotspot_net to { $hotspot_net, 224.0.0.0/4, 255.255.255.255 } no state`,
+		`pass quick on $bridge_if inet from { $hotspot_net, ($upstream_if) } to { $hotspot_net, ($upstream_if), 224.0.0.0/4, 255.255.255.255 } no state`,
 		`route-to ($utun_h 10.255.255.2)`,
+		`pass out quick on $upstream_if route-to $bridge_if inet from ($upstream_if) to $hotspot_net no state`,
 		`block drop out quick on $upstream_if tagged HOTSPOT_CLIENT`,
 	}
 	for _, s := range requiredSnippets {
@@ -55,7 +56,7 @@ func TestGenerateRulesFailClosed(t *testing.T) {
 	}
 
 	// Ensure LAN multicast/mDNS exemption precedes route-to so mDNS (224.0.0.251:5353) is never hijacked into utun.
-	lanPassIdx := strings.Index(rules, `to { $hotspot_net, 224.0.0.0/4, 255.255.255.255 }`)
+	lanPassIdx := strings.Index(rules, `to { $hotspot_net, ($upstream_if), 224.0.0.0/4, 255.255.255.255 }`)
 	routeToIdx := strings.Index(rules, `route-to ($utun_h 10.255.255.2)`)
 	if lanPassIdx < 0 || routeToIdx < 0 || lanPassIdx >= routeToIdx {
 		t.Fatalf("expected LAN/multicast pass rule (%d) to appear before route-to (%d)", lanPassIdx, routeToIdx)
@@ -78,13 +79,29 @@ func TestGenerateDirectBypassRules(t *testing.T) {
 		`bridge_if = "lo0"`,
 		`hotspot_net = "192.168.2.0/24"`,
 		`nat on $upstream_if inet from $hotspot_net to any -> ($upstream_if)`,
-		`pass quick on $bridge_if inet from $hotspot_net to { $hotspot_net, 224.0.0.0/4, 255.255.255.255 } no state`,
+		`pass quick on $bridge_if inet from { $hotspot_net, ($upstream_if) } to { $hotspot_net, ($upstream_if), 224.0.0.0/4, 255.255.255.255 } no state`,
 		`pass quick on $bridge_if inet6 from { ::, fe80::/10 } to { fe80::/10, ff02::/16 } no state`,
 		`route-to ($upstream_if $upstream_gw) inet from $hotspot_net to ! $hotspot_net keep state`,
+		`pass out quick on $upstream_if route-to $bridge_if inet from ($upstream_if) to $hotspot_net no state`,
 	}
 	for _, s := range requiredSnippets {
 		if !strings.Contains(rules, s) {
 			t.Errorf("expected direct bypass PF rules to contain %q", s)
 		}
+	}
+}
+
+func TestGenerateLanBridgeRules(t *testing.T) {
+	rules := GenerateLanBridgeRules(LanBridgeRuleConfig{
+		UpstreamIf:   "lo0",
+		BridgeIf:     "lo0",
+		BridgeSubnet: "192.168.2.0/24",
+	})
+
+	assertPfSyntaxValid(t, rules)
+
+	want := `pass out quick on $upstream_if route-to $bridge_if inet from ($upstream_if) to $hotspot_net no state`
+	if !strings.Contains(rules, want) {
+		t.Fatalf("expected lan bridge PF rules to contain %q", want)
 	}
 }

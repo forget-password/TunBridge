@@ -17,6 +17,7 @@ import (
 
 	"tunbridge-helper/internal/hotspot"
 	"tunbridge-helper/internal/launchd"
+	"tunbridge-helper/internal/mdnsbridge"
 	"tunbridge-helper/internal/pf"
 	"tunbridge-helper/internal/tunnel"
 )
@@ -47,6 +48,7 @@ type controller struct {
 	mu          sync.Mutex
 	mode        string
 	engine      *tunnel.Engine
+	mdns        *mdnsbridge.Bridge
 	pfToken     string
 	activeRules string
 	socksPort   int
@@ -128,8 +130,15 @@ func (c *controller) startVpn(req requestMsg, conn net.Conn) statusPayload {
 		}
 	}
 
+	mdns, _ := mdnsbridge.Start(mdnsbridge.Config{
+		BridgeIf:     req.BridgeIf,
+		BridgeSubnet: req.BridgeSubnet,
+		UpstreamIf:   req.UpstreamIf,
+	})
+
 	c.mode = "vpn"
 	c.engine = eng
+	c.mdns = mdns
 	c.pfToken = token
 	c.activeRules = rules
 	c.socksPort = req.SocksPort
@@ -144,7 +153,7 @@ func (c *controller) startVpn(req requestMsg, conn net.Conn) statusPayload {
 		PfAnchor:         pf.AnchorName,
 		ActiveRules:      rules,
 		SocksPort:        req.SocksPort,
-		Message:          fmt.Sprintf("已启动专属隧道 %s 并加载内存态 PF 锚点 %s", eng.UtunName(), pf.AnchorName),
+		Message:          fmt.Sprintf("已启动专属隧道 %s、内存态 PF 锚点 %s 与跨网卡互联桥接", eng.UtunName(), pf.AnchorName),
 	}
 }
 
@@ -180,7 +189,14 @@ func (c *controller) startDirectBypass(req requestMsg, conn net.Conn) statusPayl
 		}
 	}
 
+	mdns, _ := mdnsbridge.Start(mdnsbridge.Config{
+		BridgeIf:     req.BridgeIf,
+		BridgeSubnet: req.BridgeSubnet,
+		UpstreamIf:   req.UpstreamIf,
+	})
+
 	c.mode = "direct_bypass"
+	c.mdns = mdns
 	c.pfToken = token
 	c.activeRules = rules
 	c.socksPort = 0
@@ -192,12 +208,79 @@ func (c *controller) startDirectBypass(req requestMsg, conn net.Conn) statusPayl
 		Mode:        "direct_bypass",
 		PfAnchor:    pf.AnchorName,
 		ActiveRules: rules,
-		Message:     fmt.Sprintf("已启用热点直连跳过宿主机 VPN (%s -> %s via %s)", req.BridgeIf, req.UpstreamGw, req.UpstreamIf),
+		Message:     fmt.Sprintf("已启用热点直连跳过宿主机 VPN 与跨网卡互联桥接 (%s -> %s via %s)", req.BridgeIf, req.UpstreamGw, req.UpstreamIf),
+	}
+}
+
+func (c *controller) startLanBridge(req requestMsg, conn net.Conn) statusPayload {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.mode != "idle" {
+		c.stopLocked()
+	}
+
+	if req.UpstreamIf == "" || req.BridgeIf == "" || req.BridgeSubnet == "" {
+		return statusPayload{
+			OK:       false,
+			Mode:     "idle",
+			PfAnchor: pf.AnchorName,
+			Message:  "跨网卡互联桥接参数不完整 (需要 upstreamIf / bridgeIf / bridgeSubnet)",
+		}
+	}
+
+	token, rules, err := pf.ApplyLanBridge(pf.LanBridgeRuleConfig{
+		UpstreamIf:   req.UpstreamIf,
+		BridgeIf:     req.BridgeIf,
+		BridgeSubnet: req.BridgeSubnet,
+	})
+	if err != nil {
+		return statusPayload{
+			OK:       false,
+			Mode:     "idle",
+			PfAnchor: pf.AnchorName,
+			Message:  fmt.Sprintf("加载跨网卡互联内存路由规则失败: %v", err),
+		}
+	}
+
+	mdns, err := mdnsbridge.Start(mdnsbridge.Config{
+		BridgeIf:     req.BridgeIf,
+		BridgeSubnet: req.BridgeSubnet,
+		UpstreamIf:   req.UpstreamIf,
+	})
+	if err != nil {
+		_ = pf.Flush(token)
+		return statusPayload{
+			OK:       false,
+			Mode:     "idle",
+			PfAnchor: pf.AnchorName,
+			Message:  fmt.Sprintf("启动跨网卡互联桥接失败: %v", err),
+		}
+	}
+
+	c.mode = "lan_bridge"
+	c.mdns = mdns
+	c.pfToken = token
+	c.activeRules = rules
+	c.socksPort = 0
+	c.ownerConn = conn
+
+	return statusPayload{
+		OK:          true,
+		Running:     true,
+		Mode:        "lan_bridge",
+		PfAnchor:    pf.AnchorName,
+		ActiveRules: rules,
+		Message:     fmt.Sprintf("已启用热点跨网卡局域网互联桥接 (%s <-> %s)", req.BridgeIf, req.UpstreamIf),
 	}
 }
 
 func (c *controller) stopLocked() {
-	if c.pfToken != "" || c.engine != nil || c.mode != "idle" {
+	if c.mdns != nil {
+		c.mdns.Close()
+		c.mdns = nil
+	}
+	if c.pfToken != "" || c.engine != nil {
 		_ = pf.Flush(c.pfToken)
 		c.pfToken = ""
 	}
@@ -350,6 +433,8 @@ func main() {
 					resp = ctrl.startVpn(req, c)
 				case "start_direct":
 					resp = ctrl.startDirectBypass(req, c)
+				case "start_lan_bridge":
+					resp = ctrl.startLanBridge(req, c)
 				case "stop":
 					resp = ctrl.stop()
 				case "try_enable_hotspot":
