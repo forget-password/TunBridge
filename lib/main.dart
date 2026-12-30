@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
-import 'state/tun_bridge_controller.dart';
-import 'theme/macos_theme.dart';
-import 'views/shell_screen.dart';
+import 'app/gateway_workspace_controller.dart';
+import 'app/shell_screen.dart';
+import 'core/theme/macos_theme.dart';
 
 void main() {
   runApp(const TunBridgeApp());
@@ -20,13 +20,13 @@ class TunBridgeApp extends StatefulWidget {
 }
 
 class _TunBridgeAppState extends State<TunBridgeApp> {
-  late final TunBridgeController _controller = TunBridgeController(
+  late final GatewayWorkspaceController _workspace = GatewayWorkspaceController(
     enableLiveTicker: widget.enableLiveTicker,
   );
 
   @override
   void dispose() {
-    _controller.dispose();
+    _workspace.dispose();
     super.dispose();
   }
 
@@ -36,7 +36,7 @@ class _TunBridgeAppState extends State<TunBridgeApp> {
       title: 'TunBridge',
       debugShowCheckedModeBanner: false,
       theme: buildMacDesktopTheme(),
-      home: TunBridgeShellScreen(controller: _controller),
+      home: TunBridgeShellScreen(workspace: _workspace),
     );
   }
 }
