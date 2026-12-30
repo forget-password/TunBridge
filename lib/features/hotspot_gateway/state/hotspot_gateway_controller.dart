@@ -361,13 +361,19 @@ class HotspotGatewayController extends ChangeNotifier {
   }
 
   Future<void> installPrivilegedHelper({
+    required String upstreamInterface,
+    required String upstreamGateway,
+    required MihomoInstanceInfo? selectedMihomo,
+    required TrafficControlController traffic,
     required Future<void> Function() onRefreshAll,
   }) async {
     if (_busyHelperAction) return;
+    final bool shouldRestoreVpn = vpnBridgeActive || _lastVpnBridgeWanted;
     _busyHelperAction = true;
     notifyListeners();
+    HelperActionResult? res;
     try {
-      final HelperActionResult res = await client.installHelper();
+      res = await client.installHelper();
       logStore.append(
         subsystem: 'AUDIT',
         severity: res.succeeded ? LogSeverity.audit : LogSeverity.warning,
@@ -377,6 +383,21 @@ class HotspotGatewayController extends ChangeNotifier {
     } finally {
       _busyHelperAction = false;
       notifyListeners();
+    }
+
+    // Automatically restore VPN forwarding if it was active before updating the helper!
+    if (res.succeeded &&
+        shouldRestoreVpn &&
+        wifiHotspotActive &&
+        (selectedMihomo?.isProcessRunning ?? false)) {
+      await setVpnBridgeEnabled(
+        enable: true,
+        upstreamInterface: upstreamInterface,
+        upstreamGateway: upstreamGateway,
+        selectedMihomo: selectedMihomo,
+        traffic: traffic,
+        onRefreshAll: onRefreshAll,
+      );
     }
   }
 

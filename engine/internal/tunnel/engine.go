@@ -31,10 +31,14 @@ import (
 
 const (
 	nicID         tcpip.NICID = 1
-	channelDepth              = 256
-	maxInFlight               = 512
+	channelDepth              = 512
+	maxInFlight               = 1024
 	defaultBufLen             = 16384
 )
+
+type writeCloser interface {
+	CloseWrite() error
+}
 
 type EngineConfig struct {
 	SocksPort      int
@@ -60,8 +64,6 @@ type Engine struct {
 }
 
 func StartEngine(cfg EngineConfig) (*Engine, error) {
-	// Default backwards-compatible behavior: if SocksPort > 0 and neither DefaultUseVPN
-	// nor per-client policies were explicitly disabled, honour cfg.DefaultUseVPN.
 	utun, err := OpenUtun()
 	if err != nil {
 		return nil, err
@@ -78,6 +80,10 @@ func StartEngine(cfg EngineConfig) (*Engine, error) {
 			icmp.NewProtocol4,
 		},
 	})
+
+	// Enable TCP SACK & larger receive window scaling for mobile video/download throughput
+	sackEnabled := tcpip.TCPSACKEnabled(true)
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &sackEnabled)
 
 	linkEP := channel.New(channelDepth, utunMTU, "")
 	if tcpipErr := s.CreateNIC(nicID, linkEP); tcpipErr != nil {
@@ -181,7 +187,8 @@ func (e *Engine) readUtunLoop(ctx context.Context) {
 		default:
 			continue
 		}
-		pktCopy := append([]byte(nil), pkt...)
+		pktCopy := make([]byte, len(pkt))
+		copy(pktCopy, pkt)
 		pb := stack.NewPacketBuffer(stack.PacketBufferOptions{
 			Payload: buffer.MakeWithData(pktCopy),
 		})
@@ -273,6 +280,7 @@ func (e *Engine) handleTCPRequest(r *tcp.ForwarderRequest) {
 		r.Complete(true)
 		return
 	}
+	ep.SocketOptions().SetKeepAlive(true)
 	r.Complete(false)
 
 	clientConn := gonet.NewTCPConn(&wq, ep)
@@ -295,8 +303,6 @@ func (e *Engine) handleTCPRequest(r *tcp.ForwarderRequest) {
 			upstreamConn net.Conn
 			err          error
 		)
-		// If destination is a static private/LAN IP returned by a Custom DNS Hosts rule,
-		// or client is configured for Direct routing, dial directly over physical upstreamIf.
 		if !useVPN || (e.dns.IsStaticHostsIP(dstIP) && dstIP.IsPrivate()) {
 			upstreamConn, err = DialDirectTCP(e.ctx, e.cfg.UpstreamIf, dstIP, dstPort)
 		} else {
@@ -312,15 +318,17 @@ func (e *Engine) handleTCPRequest(r *tcp.ForwarderRequest) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			// Client upload (clientConn -> upstreamConn) shaped by txBucket
 			copyWithShaping(e.ctx, upstreamConn, clientConn, st.txBucket, &st.txBytes)
-			_ = upstreamConn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			// Propagate TCP FIN half-close without aborting pending server response!
+			if wc, ok := upstreamConn.(writeCloser); ok {
+				_ = wc.CloseWrite()
+			}
 		}()
 		go func() {
 			defer wg.Done()
-			// Client download (upstreamConn -> clientConn) shaped by rxBucket
 			copyWithShaping(e.ctx, clientConn, upstreamConn, st.rxBucket, &st.rxBytes)
-			_ = clientConn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			// Propagate TCP FIN half-close immediately to mobile client!
+			_ = clientConn.CloseWrite()
 		}()
 		wg.Wait()
 	}()
@@ -379,45 +387,60 @@ func (e *Engine) handleUDPRequest(r *udp.ForwarderRequest) bool {
 			_ = recover()
 			_ = conn.Close()
 		}()
+
+		bufPtr := packetBufPool.Get().(*[]byte)
 		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		buf := make([]byte, 4096)
-		n, err := conn.Read(buf)
+		n, err := conn.Read(*bufPtr)
 		if err != nil || n == 0 {
+			packetBufPool.Put(bufPtr)
 			return
 		}
-		payload := buf[:n]
 
 		if dstPort == 53 {
-			resp, err := e.dns.HandleClientQuery(payload, e.cfg.BlockIPv6, useVPN)
-			if err == nil {
+			resp, qErr := e.dns.HandleClientQuery((*bufPtr)[:n], e.cfg.BlockIPv6, useVPN)
+			packetBufPool.Put(bufPtr)
+			if qErr == nil {
 				_, _ = conn.Write(resp)
 			}
 			return
 		}
 
-		st := e.policies.getOrCreate(clientIP)
-		if st.txBucket != nil {
-			if err := st.txBucket.WaitN(e.ctx, len(payload)); err != nil {
-				return
-			}
-		}
-		st.txBytes.Add(uint64(len(payload)))
+		firstPayload := make([]byte, n)
+		copy(firstPayload, (*bufPtr)[:n])
+		packetBufPool.Put(bufPtr)
 
-		var resp []byte
+		st := e.policies.getOrCreate(clientIP)
+		st.activeSessions.Add(1)
+		defer st.activeSessions.Add(-1)
+
 		if !useVPN || (e.dns.IsStaticHostsIP(dstIP) && dstIP.IsPrivate()) {
-			resp, err = RelayDirectUDP(e.cfg.UpstreamIf, dstIP, dstPort, payload)
+			_ = ServeDirectUDPSession(
+				e.ctx,
+				conn,
+				firstPayload,
+				e.cfg.UpstreamIf,
+				dstIP,
+				dstPort,
+				st.txBucket,
+				st.rxBucket,
+				&st.txBytes,
+				&st.rxBytes,
+			)
 		} else {
 			domain, _ := e.dns.LookupDomain(dstIP)
-			resp, err = RelaySocks5UDP(e.cfg.SocksPort, domain, dstIP, dstPort, payload)
-		}
-		if err == nil && len(resp) > 0 {
-			if st.rxBucket != nil {
-				if err := st.rxBucket.WaitN(e.ctx, len(resp)); err != nil {
-					return
-				}
-			}
-			st.rxBytes.Add(uint64(len(resp)))
-			_, _ = conn.Write(resp)
+			_ = ServeSocks5UDPSession(
+				e.ctx,
+				conn,
+				firstPayload,
+				e.cfg.SocksPort,
+				domain,
+				dstIP,
+				dstPort,
+				st.txBucket,
+				st.rxBucket,
+				&st.txBytes,
+				&st.rxBytes,
+			)
 		}
 	}()
 	return true

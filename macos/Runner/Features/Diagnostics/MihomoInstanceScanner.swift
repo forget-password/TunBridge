@@ -1,5 +1,11 @@
 import Foundation
 
+final class MihomoInstanceScannerCache {
+  static let lock = NSLock()
+  static var cachedAt: TimeInterval = 0
+  static var cachedList: [[String: Any]] = []
+}
+
 enum MihomoInstanceScanner {
   private struct ParsedMihomoYaml {
     var mixedPort: Int = 0
@@ -12,6 +18,15 @@ enum MihomoInstanceScanner {
   }
 
   static func discoverInstances(splitRouteUtuns: Set<String>) -> [[String: Any]] {
+    let now = Date().timeIntervalSince1970
+    MihomoInstanceScannerCache.lock.lock()
+    if !MihomoInstanceScannerCache.cachedList.isEmpty && (now - MihomoInstanceScannerCache.cachedAt) < 4.5 {
+      let list = MihomoInstanceScannerCache.cachedList
+      MihomoInstanceScannerCache.lock.unlock()
+      return list
+    }
+    MihomoInstanceScannerCache.lock.unlock()
+
     var discovered: [[String: Any]] = []
     var seenIds: Set<String> = []
 
@@ -118,6 +133,10 @@ enum MihomoInstanceScanner {
       if r1 != r2 { return r1 && !r2 }
       return ($0["clientName"] as? String ?? "") < ($1["clientName"] as? String ?? "")
     }
+    MihomoInstanceScannerCache.lock.lock()
+    MihomoInstanceScannerCache.cachedList = discovered
+    MihomoInstanceScannerCache.cachedAt = Date().timeIntervalSince1970
+    MihomoInstanceScannerCache.lock.unlock()
     return discovered
   }
 

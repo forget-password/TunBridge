@@ -239,7 +239,9 @@ func (c *IPv6PolicyCapability) Start(_ DesiredSpec) error { return nil }
 
 func (c *IPv6PolicyCapability) ContributePF(spec DesiredSpec, b *pf.RuleBuilder) {
 	b.AddFilter(pf.PriorityIPv6Policy, `pass quick on $bridge_if inet6 from { ::, fe80::/10 } to { fe80::/10, ff02::/16 } no state`)
-	if spec.Mode == ModeVpn && spec.BlockIPv6 {
+	if spec.BlockIPv6 {
+		// Return instant ICMPv6 Destination Unreachable (0.1ms) in both VPN and DirectBypass modes
+		// so dual-stack iOS/Android clients immediately use IPv4 instead of waiting 300ms+ on Happy Eyeballs.
 		b.AddFilter(pf.PriorityIPv6Policy, `block return-icmp6 in quick on $bridge_if inet6 all tag HOTSPOT_CLIENT`)
 	}
 }

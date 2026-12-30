@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -49,32 +51,127 @@ func DialDirectTCP(ctx context.Context, upstreamIf string, dstIP netip.Addr, dst
 		Control: bindControlForInterface(upstreamIf),
 	}
 	target := net.JoinHostPort(dstIP.String(), fmt.Sprintf("%d", dstPort))
-	return dialer.DialContext(ctx, "tcp", target)
+	conn, err := dialer.DialContext(ctx, "tcp", target)
+	if err == nil {
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+			_ = tc.SetKeepAlive(true)
+			_ = tc.SetKeepAlivePeriod(30 * time.Second)
+		}
+	}
+	return conn, err
 }
 
-// RelayDirectUDP sends one UDP datagram directly out upstreamIf and reads the reply.
-func RelayDirectUDP(upstreamIf string, dstIP netip.Addr, dstPort uint16, payload []byte) ([]byte, error) {
+// ServeDirectUDPSession maintains a full-duplex multi-packet direct UDP session
+// bound to upstreamIf via IP_BOUND_IF (supporting QUIC/HTTP3 & UDP games).
+func ServeDirectUDPSession(
+	ctx context.Context,
+	clientConn net.Conn,
+	firstPayload []byte,
+	upstreamIf string,
+	dstIP netip.Addr,
+	dstPort uint16,
+	txBucket *tokenBucket,
+	rxBucket *tokenBucket,
+	txCounter *atomic.Uint64,
+	rxCounter *atomic.Uint64,
+) error {
 	dialer := net.Dialer{
 		Timeout: directDialTimeout,
 		Control: bindControlForInterface(upstreamIf),
 	}
 	target := net.JoinHostPort(dstIP.String(), fmt.Sprintf("%d", dstPort))
-	conn, err := dialer.Dial("udp", target)
+	upConn, err := dialer.DialContext(ctx, "udp", target)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+	defer upConn.Close()
 
-	if _, err := conn.Write(payload); err != nil {
-		return nil, err
+	sendOut := func(payload []byte) error {
+		if txBucket != nil {
+			if wErr := txBucket.WaitN(ctx, len(payload)); wErr != nil {
+				return wErr
+			}
+		}
+		if txCounter != nil {
+			txCounter.Add(uint64(len(payload)))
+		}
+		_ = upConn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		_, wErr := upConn.Write(payload)
+		return wErr
 	}
-	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return nil, err
+
+	if len(firstPayload) > 0 {
+		if err := sendOut(firstPayload); err != nil {
+			return err
+		}
 	}
-	return buf[:n], nil
+
+	var closeOnce sync.Once
+	stopBoth := func() {
+		closeOnce.Do(func() {
+			_ = upConn.SetDeadline(time.Now())
+			_ = clientConn.SetDeadline(time.Now())
+		})
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		defer stopBoth()
+		bufPtr := packetBufPool.Get().(*[]byte)
+		defer packetBufPool.Put(bufPtr)
+		buf := *bufPtr
+		for {
+			_ = upConn.SetReadDeadline(time.Now().Add(udpSessionIdle))
+			n, rErr := upConn.Read(buf)
+			if rErr != nil {
+				return
+			}
+			if n > 0 {
+				if rxBucket != nil {
+					if wErr := rxBucket.WaitN(ctx, n); wErr != nil {
+						return
+					}
+				}
+				if rxCounter != nil {
+					rxCounter.Add(uint64(n))
+				}
+				_ = clientConn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+				if _, wErr := clientConn.Write(buf[:n]); wErr != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		defer stopBoth()
+		bufPtr := packetBufPool.Get().(*[]byte)
+		defer packetBufPool.Put(bufPtr)
+		buf := *bufPtr
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			_ = clientConn.SetReadDeadline(time.Now().Add(udpSessionIdle))
+			n, rErr := clientConn.Read(buf)
+			if rErr != nil {
+				return
+			}
+			if n > 0 {
+				if wErr := sendOut(buf[:n]); wErr != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	wg.Wait()
+	return nil
 }
 
 // QueryDNSOverInterface forwards a raw DNS query packet directly out upstreamIf.

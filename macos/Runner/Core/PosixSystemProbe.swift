@@ -26,13 +26,35 @@ struct NatPlistSnapshot {
 enum PosixSystemProbe {
   static let defaultNatPlistPath = "/Library/Preferences/SystemConfiguration/com.apple.nat.plist"
 
+  private static let cacheLock = NSLock()
+  private static var cachedHardwareSummary: String = ""
+  private static var cachedRoutes: RouteTableSnapshot?
+  private static var cachedRoutesAt: TimeInterval = 0
+  private static var cachedScopedDns: String = ""
+  private static var cachedScopedDnsAt: TimeInterval = 0
+
   static func readHardwareSummary() -> String {
+    cacheLock.lock()
+    if !cachedHardwareSummary.isEmpty {
+      let val = cachedHardwareSummary
+      cacheLock.unlock()
+      return val
+    }
+    cacheLock.unlock()
+
     let brand = readSysctlString("machdep.cpu.brand_string")
     let model = readSysctlString("hw.model")
+    let summary: String
     if !brand.isEmpty && !model.isEmpty {
-      return "\(brand) (\(model))"
+      summary = "\(brand) (\(model))"
+    } else {
+      summary = !brand.isEmpty ? brand : model
     }
-    return !brand.isEmpty ? brand : model
+
+    cacheLock.lock()
+    cachedHardwareSummary = summary
+    cacheLock.unlock()
+    return summary
   }
 
   static func readSysctlString(_ name: String) -> String {
@@ -125,6 +147,14 @@ enum PosixSystemProbe {
   }
 
   static func parseIpv4Routes() -> RouteTableSnapshot {
+    let now = Date().timeIntervalSince1970
+    cacheLock.lock()
+    if let cached = cachedRoutes, (now - cachedRoutesAt) < 2.2 {
+      cacheLock.unlock()
+      return cached
+    }
+    cacheLock.unlock()
+
     let output = runReadOnlyCommand("/usr/sbin/netstat", arguments: ["-rn", "-f", "inet"])
     var defaultIf = ""
     var defaultGw = ""
@@ -155,14 +185,28 @@ enum PosixSystemProbe {
     }
 
     let splitUtuns = hasLowSplit.intersection(hasHighSplit)
-    return RouteTableSnapshot(
+    let snap = RouteTableSnapshot(
       defaultInterface: defaultIf,
       defaultGateway: defaultGw,
       splitRouteUtuns: splitUtuns.isEmpty ? hasHighSplit : splitUtuns
     )
+    cacheLock.lock()
+    cachedRoutes = snap
+    cachedRoutesAt = Date().timeIntervalSince1970
+    cacheLock.unlock()
+    return snap
   }
 
   static func readScopedDnsSummary() -> String {
+    let now = Date().timeIntervalSince1970
+    cacheLock.lock()
+    if !cachedScopedDns.isEmpty && (now - cachedScopedDnsAt) < 4.5 {
+      let val = cachedScopedDns
+      cacheLock.unlock()
+      return val
+    }
+    cacheLock.unlock()
+
     let output = runReadOnlyCommand("/usr/sbin/scutil", arguments: ["--dns"])
     var inScopedSection = false
     var server = ""
@@ -183,7 +227,12 @@ enum PosixSystemProbe {
       if !server.isEmpty && !scopedIf.isEmpty { break }
     }
 
-    return server.isEmpty ? "系统默认解析" : "Scoped \(scopedIf) -> \(server)"
+    let summary = server.isEmpty ? "系统默认解析" : "Scoped \(scopedIf) -> \(server)"
+    cacheLock.lock()
+    cachedScopedDns = summary
+    cachedScopedDnsAt = Date().timeIntervalSince1970
+    cacheLock.unlock()
+    return summary
   }
 
   static func readNatPlist(atPath path: String = defaultNatPlistPath) -> NatPlistSnapshot {

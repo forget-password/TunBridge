@@ -4,7 +4,10 @@ package tunnel
 
 import (
 	"context"
+	"encoding/binary"
+	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -83,4 +86,93 @@ func TestProbeSocks5SuccessAndFailure(t *testing.T) {
 	if elapsed := time.Since(t0); elapsed > 500*time.Millisecond {
 		t.Fatalf("closed port probe took too long: %v", elapsed)
 	}
+}
+
+
+func TestServeSocks5UDPSessionMultiPacketQUICBurst(t *testing.T) {
+	// Mock SOCKS5 UDP relay that replies with a 3-packet QUIC ServerHello burst for 1 client packet
+	udpRelay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp relay: %v", err)
+	}
+	defer udpRelay.Close()
+	relayPort := uint16(udpRelay.LocalAddr().(*net.UDPAddr).Port)
+
+	go func() {
+		buf := make([]byte, 4096)
+		n, clientAddr, rErr := udpRelay.ReadFromUDP(buf)
+		if rErr != nil || n < 10 {
+			return
+		}
+		// Reply with 3 distinct UDP packets (simulating QUIC Initial + Handshake + Certs)
+		for i := 0; i < 3; i++ {
+			var pkt []byte
+			pkt = append(pkt, 0x00, 0x00, 0x00, 0x01, 1, 1, 1, 1)
+			pkt = binary.BigEndian.AppendUint16(pkt, 443)
+			pkt = append(pkt, []byte("quic-burst-pkt")...)
+			pkt = append(pkt, byte('1'+i))
+			_, _ = udpRelay.WriteToUDP(pkt, clientAddr)
+		}
+	}()
+
+	tcpLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen socks tcp: %v", err)
+	}
+	defer tcpLn.Close()
+	socksPort := tcpLn.Addr().(*net.TCPAddr).Port
+
+	go func() {
+		c, aErr := tcpLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer c.Close()
+		var greet [3]byte
+		_, _ = io.ReadFull(c, greet[:])
+		_, _ = c.Write([]byte{0x05, 0x00})
+		var req [10]byte
+		_, _ = io.ReadFull(c, req[:])
+		var resp []byte
+		resp = append(resp, 0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1)
+		resp = binary.BigEndian.AppendUint16(resp, relayPort)
+		_, _ = c.Write(resp)
+		time.Sleep(500 * time.Millisecond)
+	}()
+
+	clientSide, engineSide := net.Pipe()
+	defer clientSide.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		_ = ServeSocks5UDPSession(
+			ctx,
+			engineSide,
+			[]byte("quic-client-hello"),
+			socksPort,
+			"www.google.com",
+			netip.MustParseAddr("198.19.1.1"),
+			443,
+			nil,
+			nil,
+			nil,
+			nil,
+		)
+	}()
+
+	for i := 0; i < 3; i++ {
+		_ = clientSide.SetReadDeadline(time.Now().Add(1 * time.Second))
+		buf := make([]byte, 128)
+		n, rErr := clientSide.Read(buf)
+		if rErr != nil {
+			t.Fatalf("failed reading burst packet #%d: %v", i+1, rErr)
+		}
+		want := "quic-burst-pkt" + string(byte('1'+i))
+		if string(buf[:n]) != want {
+			t.Fatalf("packet #%d mismatch: got %q want %q", i+1, string(buf[:n]), want)
+		}
+	}
+	cancel()
 }

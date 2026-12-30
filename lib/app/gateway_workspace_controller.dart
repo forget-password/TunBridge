@@ -53,7 +53,7 @@ class GatewayWorkspaceController extends ChangeNotifier {
     _initialize();
     if (enableLiveTicker) {
       _pollTimer = Timer.periodic(
-        const Duration(milliseconds: 1500),
+        const Duration(milliseconds: 2200),
         (_) => refreshAll(skipIfBusy: true),
       );
     }
@@ -73,6 +73,8 @@ class GatewayWorkspaceController extends ChangeNotifier {
   Future<void>? _inFlightRefresh;
   bool _disposed = false;
   bool _initialBaselineRecorded = false;
+  bool _suppressChildNotify = false;
+  bool _notifyScheduled = false;
 
   NavigationSection get currentSection => _currentSection;
   AppStrings get tr => hotspot.tr;
@@ -118,6 +120,7 @@ class GatewayWorkspaceController extends ChangeNotifier {
   }
 
   Future<void> _performRefreshAll() async {
+    _suppressChildNotify = true;
     try {
       final LiveDiagnosticsSnapshot snap = await network.pollSnapshot();
 
@@ -165,10 +168,12 @@ class GatewayWorkspaceController extends ChangeNotifier {
         );
       }
 
+      _suppressChildNotify = false;
       if (!_disposed) {
         notifyListeners();
       }
     } catch (error) {
+      _suppressChildNotify = false;
       logs.append(
         subsystem: 'CORE',
         severity: LogSeverity.warning,
@@ -201,6 +206,10 @@ class GatewayWorkspaceController extends ChangeNotifier {
 
   Future<void> installPrivilegedHelper() {
     return hotspot.installPrivilegedHelper(
+      upstreamInterface: network.upstreamInterface,
+      upstreamGateway: network.upstreamGateway,
+      selectedMihomo: network.selectedMihomo,
+      traffic: traffic,
       onRefreshAll: () => refreshAll(),
     );
   }
@@ -212,9 +221,16 @@ class GatewayWorkspaceController extends ChangeNotifier {
   }
 
   void _onChildChanged() {
-    if (!_disposed) {
-      notifyListeners();
+    if (_disposed || _suppressChildNotify || _notifyScheduled) {
+      return;
     }
+    _notifyScheduled = true;
+    scheduleMicrotask(() {
+      _notifyScheduled = false;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    });
   }
 
   @override

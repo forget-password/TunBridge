@@ -1,16 +1,22 @@
 package tunnel
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const socksDialTimeout = 4 * time.Second
+const (
+	socksDialTimeout = 4 * time.Second
+	udpSessionIdle   = 30 * time.Second
+)
 
 // ProbeSocks5 performs an RFC 1928 no-auth greeting check against 127.0.0.1:port.
 func ProbeSocks5(port int) error {
@@ -42,6 +48,11 @@ func DialSocks5TCP(socksPort int, domain string, ip netip.Addr, dstPort uint16) 
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", socksPort), socksDialTimeout)
 	if err != nil {
 		return nil, err
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(30 * time.Second)
 	}
 	_ = conn.SetDeadline(time.Now().Add(socksDialTimeout))
 
@@ -101,42 +112,55 @@ func DialSocks5TCP(socksPort int, domain string, ip netip.Addr, dstPort uint16) 
 	return conn, nil
 }
 
-// RelaySocks5UDP sends one UDP datagram through SOCKS5 UDP ASSOCIATE and returns the response payload.
-func RelaySocks5UDP(socksPort int, domain string, ip netip.Addr, dstPort uint16, payload []byte) ([]byte, error) {
+// ServeSocks5UDPSession maintains a full-duplex multi-packet SOCKS5 UDP ASSOCIATE
+// session (essential for QUIC / HTTP3, WebRTC, and gaming) until idle timeout or cancellation.
+func ServeSocks5UDPSession(
+	ctx context.Context,
+	clientConn net.Conn,
+	firstPayload []byte,
+	socksPort int,
+	domain string,
+	ip netip.Addr,
+	dstPort uint16,
+	txBucket *tokenBucket,
+	rxBucket *tokenBucket,
+	txCounter *atomic.Uint64,
+	rxCounter *atomic.Uint64,
+) error {
 	ctrlConn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", socksPort), socksDialTimeout)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer ctrlConn.Close()
-	_ = ctrlConn.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = ctrlConn.SetDeadline(time.Now().Add(socksDialTimeout))
 
 	if _, err := ctrlConn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-		return nil, err
+		return err
 	}
 	var greet [2]byte
 	if _, err := io.ReadFull(ctrlConn, greet[:]); err != nil {
-		return nil, err
+		return err
 	}
 	if greet[0] != 0x05 || greet[1] != 0x00 {
-		return nil, errors.New("socks5 udp auth failed")
+		return errors.New("socks5 udp auth failed")
 	}
 
-	// CMD=0x03 (UDP ASSOCIATE) with 0.0.0.0:0
 	if _, err := ctrlConn.Write([]byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
-		return nil, err
+		return err
 	}
 	var hdr [4]byte
 	if _, err := io.ReadFull(ctrlConn, hdr[:]); err != nil {
-		return nil, err
+		return err
 	}
 	if hdr[0] != 0x05 || hdr[1] != 0x00 {
-		return nil, fmt.Errorf("socks5 udp associate rejected: rep=0x%02x", hdr[1])
+		return fmt.Errorf("socks5 udp associate rejected: rep=0x%02x", hdr[1])
 	}
 
 	relayHost, relayPort, err := readSocksAddr(ctrlConn, hdr[3])
 	if err != nil {
-		return nil, err
+		return err
 	}
+	_ = ctrlConn.SetDeadline(time.Time{})
 	if relayHost == "0.0.0.0" || relayHost == "::" || relayHost == "" {
 		relayHost = "127.0.0.1"
 	}
@@ -146,36 +170,143 @@ func RelaySocks5UDP(socksPort int, domain string, ip netip.Addr, dstPort uint16,
 		Port: int(relayPort),
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer udpConn.Close()
-	_ = udpConn.SetDeadline(time.Now().Add(4 * time.Second))
 
-	pkt := make([]byte, 0, 10+len(domain)+len(payload))
-	pkt = append(pkt, 0x00, 0x00, 0x00) // RSV, FRAG=0
+	socksHdr, err := buildSocksUDPHeader(domain, ip, dstPort)
+	if err != nil {
+		return err
+	}
+
+	sendToRelay := func(payload []byte) error {
+		if txBucket != nil {
+			if wErr := txBucket.WaitN(ctx, len(payload)); wErr != nil {
+				return wErr
+			}
+		}
+		if txCounter != nil {
+			txCounter.Add(uint64(len(payload)))
+		}
+		pkt := make([]byte, len(socksHdr)+len(payload))
+		copy(pkt, socksHdr)
+		copy(pkt[len(socksHdr):], payload)
+		_ = udpConn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		_, wErr := udpConn.Write(pkt)
+		return wErr
+	}
+
+	if len(firstPayload) > 0 {
+		if err := sendToRelay(firstPayload); err != nil {
+			return err
+		}
+	}
+
+	doneCh := make(chan struct{})
+	var closeOnce sync.Once
+	stopBoth := func() {
+		closeOnce.Do(func() {
+			close(doneCh)
+			_ = udpConn.SetDeadline(time.Now())
+			_ = clientConn.SetDeadline(time.Now())
+			_ = ctrlConn.SetDeadline(time.Now())
+		})
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+
+	// Watch control TCP connection & parent context
+	go func() {
+		defer wg.Done()
+		defer stopBoth()
+		var one [1]byte
+		_, _ = ctrlConn.Read(one[:])
+	}()
+
+	// Upstream UDP relay -> Hotspot client
+	go func() {
+		defer wg.Done()
+		defer stopBoth()
+		bufPtr := packetBufPool.Get().(*[]byte)
+		defer packetBufPool.Put(bufPtr)
+		buf := *bufPtr
+		for {
+			_ = udpConn.SetReadDeadline(time.Now().Add(udpSessionIdle))
+			n, rErr := udpConn.Read(buf)
+			if rErr != nil {
+				return
+			}
+			rawPayload, pErr := stripSocksUDPHeader(buf[:n])
+			if pErr != nil || len(rawPayload) == 0 {
+				continue
+			}
+			if rxBucket != nil {
+				if wErr := rxBucket.WaitN(ctx, len(rawPayload)); wErr != nil {
+					return
+				}
+			}
+			if rxCounter != nil {
+				rxCounter.Add(uint64(len(rawPayload)))
+			}
+			_ = clientConn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+			if _, wErr := clientConn.Write(rawPayload); wErr != nil {
+				return
+			}
+		}
+	}()
+
+	// Hotspot client -> Upstream UDP relay
+	go func() {
+		defer wg.Done()
+		defer stopBoth()
+		bufPtr := packetBufPool.Get().(*[]byte)
+		defer packetBufPool.Put(bufPtr)
+		buf := *bufPtr
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-doneCh:
+				return
+			default:
+			}
+			_ = clientConn.SetReadDeadline(time.Now().Add(udpSessionIdle))
+			n, rErr := clientConn.Read(buf)
+			if rErr != nil {
+				return
+			}
+			if n > 0 {
+				if wErr := sendToRelay(buf[:n]); wErr != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	wg.Wait()
+	return nil
+}
+
+func buildSocksUDPHeader(domain string, ip netip.Addr, dstPort uint16) ([]byte, error) {
+	hdr := make([]byte, 0, 10+len(domain))
+	hdr = append(hdr, 0x00, 0x00, 0x00) // RSV, FRAG=0
 	if domain != "" && len(domain) <= 255 {
-		pkt = append(pkt, 0x03, byte(len(domain)))
-		pkt = append(pkt, domain...)
+		hdr = append(hdr, 0x03, byte(len(domain)))
+		hdr = append(hdr, domain...)
 	} else if ip.Is4() {
 		ip4 := ip.As4()
-		pkt = append(pkt, 0x01)
-		pkt = append(pkt, ip4[:]...)
+		hdr = append(hdr, 0x01)
+		hdr = append(hdr, ip4[:]...)
+	} else if ip.Is6() {
+		ip6 := ip.As16()
+		hdr = append(hdr, 0x04)
+		hdr = append(hdr, ip6[:]...)
 	} else {
 		return nil, errors.New("unsupported udp target addr")
 	}
-	pkt = binary.BigEndian.AppendUint16(pkt, dstPort)
-	pkt = append(pkt, payload...)
-
-	if _, err := udpConn.Write(pkt); err != nil {
-		return nil, err
-	}
-
-	respBuf := make([]byte, 4096)
-	n, err := udpConn.Read(respBuf)
-	if err != nil {
-		return nil, err
-	}
-	return stripSocksUDPHeader(respBuf[:n])
+	hdr = binary.BigEndian.AppendUint16(hdr, dstPort)
+	return hdr, nil
 }
 
 func discardSocksAddr(r io.Reader, atyp byte) error {
@@ -236,7 +367,7 @@ func stripSocksUDPHeader(pkt []byte) ([]byte, error) {
 	default:
 		return nil, errors.New("unknown socks5 udp atyp")
 	}
-	offset += 2 // port
+	offset += 2
 	if offset > len(pkt) {
 		return nil, errors.New("socks5 udp header out of bounds")
 	}

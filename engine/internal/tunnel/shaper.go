@@ -15,7 +15,22 @@ const (
 	ClientRouteVpn    = "vpn"
 	ClientRouteDirect = "direct"
 
-	shaperChunkSize = 16 * 1024
+	shaperChunkSize = 32 * 1024
+)
+
+var (
+	streamBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, shaperChunkSize)
+			return &b
+		},
+	}
+	packetBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 4096)
+			return &b
+		},
+	}
 )
 
 // ClientPolicy defines per-device access, routing, and bandwidth shaping rules.
@@ -241,16 +256,38 @@ func copyWithShaping(
 	bucket *tokenBucket,
 	counter *atomic.Uint64,
 ) {
-	buf := make([]byte, shaperChunkSize)
-	for {
-		nr, rErr := src.Read(buf)
-		if nr > 0 {
-			if bucket != nil {
-				if err := bucket.WaitN(ctx, nr); err != nil {
+	bufPtr := streamBufPool.Get().(*[]byte)
+	defer streamBufPool.Put(bufPtr)
+	buf := *bufPtr
+
+	// Fast path when unlimited: zero lock / timer overhead, pooled 32 KiB buffer
+	if bucket == nil {
+		for {
+			nr, rErr := src.Read(buf)
+			if nr > 0 {
+				nw, wErr := dst.Write(buf[:nr])
+				if nw > 0 && counter != nil {
+					counter.Add(uint64(nw))
+				}
+				if wErr != nil || nw != nr {
 					return
 				}
 			}
-			nw, wErr := dst.Write(buf[:nr])
+			if rErr != nil {
+				return
+			}
+		}
+	}
+
+	// Shaped path: slice reads into <=16 KiB steps for smooth sub-20ms pacing
+	stepBuf := buf[:16*1024]
+	for {
+		nr, rErr := src.Read(stepBuf)
+		if nr > 0 {
+			if err := bucket.WaitN(ctx, nr); err != nil {
+				return
+			}
+			nw, wErr := dst.Write(stepBuf[:nr])
 			if nw > 0 && counter != nil {
 				counter.Add(uint64(nw))
 			}

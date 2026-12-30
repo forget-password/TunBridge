@@ -239,26 +239,31 @@ func (b *Bridge) coordinatorLoop() {
 		b.probeBridgeHotspot()
 	}
 
-	replayTicker := time.NewTicker(1200 * time.Millisecond)
-	probeTicker := time.NewTicker(5 * time.Second)
+	replayTicker := time.NewTicker(3500 * time.Millisecond)
+	portScanTicker := time.NewTicker(6 * time.Second)
+	probeTicker := time.NewTicker(45 * time.Second)
 	defer replayTicker.Stop()
+	defer portScanTicker.Stop()
 	defer probeTicker.Stop()
 
 	for {
 		select {
 		case <-b.stopCh:
 			return
-		case <-replayTicker.C:
+		case <-portScanTicker.C:
 			newPortDetected := b.refreshEndpointsAndPorts()
 			if newPortDetected {
 				b.probeBridgeHotspot()
 			}
+		case <-replayTicker.C:
 			b.replayCachedToUpstreamLocal()
 		case <-probeTicker.C:
+			// Only send a Wi-Fi multicast probe onto bridge100 (ap1) when no hotspot
+			// collaboration device is cached yet, avoiding periodic Wi-Fi basic-rate multicast stalls.
 			b.mu.Lock()
-			active := b.hasUpstreamIP && len(b.unicastPorts) > 0
+			needDiscoveryProbe := b.hasUpstreamIP && len(b.unicastPorts) > 0 && len(b.cache) == 0
 			b.mu.Unlock()
-			if active {
+			if needDiscoveryProbe {
 				b.probeBridgeHotspot()
 			}
 		}
