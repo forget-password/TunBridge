@@ -53,6 +53,7 @@ class AppStrings {
       t('未检测到 Mihomo / Clash 进程', 'No Mihomo / Clash process detected');
   String get btnInstalling => t('安装中...', 'Installing...');
   String get btnInstallHelper => t('安装按需授权服务', 'Install Helper');
+  String get btnUpdateHelper => t('更新授权服务', 'Update Helper');
   String get btnUninstallHelper => t('卸载服务', 'Uninstall');
 
   String hostVpnHealthy(double rttMs) =>
@@ -110,6 +111,49 @@ class AppStrings {
   String get colActiveSessions => t('活跃会话', 'Sessions');
   String get colStatus => t('状态', 'Status');
   String get noDevicesHint => t('当前暂无热点客户端接入', 'No hotspot clients connected');
+
+  // ADB Wireless Debugging
+  String adbSectionTitle(int count) => isEn
+      ? 'ADB Wireless Debugging ($count)'
+      : 'ADB 无线调试 ($count)';
+  String get adbBonjourTag => t(
+        '原生 Bonjour 发现 • _adb-tls-connect._tcp',
+        'Native Bonjour • _adb-tls-connect._tcp',
+      );
+  String get adbNotInstalledTag =>
+      t('未检测到本机 adb (Platform-Tools)', 'adb binary not found');
+  String get btnAdbManual => t('手动配对 / 连接', 'Manual Pair / Connect');
+  String get btnAdbResetServer => t('重置 ADB 服务', 'Reset ADB Server');
+  String get btnAdbConnect => t('一键连接', 'Connect');
+  String get btnAdbPair => t('配对码配对', 'Pair');
+  String get btnAdbDisconnect => t('断开', 'Disconnect');
+  String get adbTagHotspot => t('热点设备', 'Hotspot');
+  String get adbStateConnected => t('ADB 已连接', 'Connected');
+  String get adbStateUnauthorized => t('待手机授权确认', 'Unauthorized');
+  String get adbStateOffline => t('连接离线', 'Offline');
+  String adbStatePairingReady(int port) =>
+      isEn ? 'Pairing Open (:$port)' : '配对弹窗就绪 (:$port)';
+  String get adbStateDiscovered => t('发现无线调试', 'Ready to Connect');
+  String get adbEmptyHint => t(
+        '手机连上热点并在「开发者选项 → 无线调试」开启后，将自动发现动态端口；若 Android Studio 报 No route to host，点击右上角「重置 ADB 服务」即可修复。',
+        'Enable "Developer options → Wireless debugging" on your hotspot phone to auto-discover its dynamic port. Click "Reset ADB Server" if IDE reports No route to host.',
+      );
+  String get adbDialogPairTitle =>
+      t('ADB 无线调试配对与连接', 'ADB Wireless Pairing & Connection');
+  String get adbDialogPairSubtitle => t(
+        '在手机「无线调试 → 使用配对码配对设备」查看配对端口与 6 位配对码（配对成功后将自动连接调试端口）',
+        'Open "Wireless debugging → Pair device with pairing code" on your phone',
+      );
+  String get adbModePairAndConnect => t('配对码配对', 'Pair with Code');
+  String get adbModeDirectConnect => t('直接 IP:端口连接', 'Direct Connect');
+  String get adbFieldHost => t('设备 IP 地址', 'Device IP Address');
+  String get adbFieldPairingPort => t('配对弹窗端口', 'Pairing Port');
+  String get adbFieldPairingCode => t('6 位配对码', '6-Digit Pairing Code');
+  String get adbFieldConnectPort =>
+      t('无线调试连接端口 (如 5555 或 4xxxx)', 'Connect Port (e.g. 5555 or 4xxxx)');
+  String get btnCancel => t('取消', 'Cancel');
+  String get btnConfirmPair => t('开始配对并连接', 'Pair & Connect');
+  String get btnConfirmConnect => t('立即连接', 'Connect Now');
 
   // Proxy & Network Diagnostics
   String get proxyCoresTitle =>

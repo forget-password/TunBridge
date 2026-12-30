@@ -20,6 +20,13 @@ final class HelperClientService {
     return fm.fileExists(atPath: Self.plistPath) && fm.fileExists(atPath: Self.installedBinaryPath)
   }
 
+  var needsUpdate: Bool {
+    guard isInstalled, let bundled = findBundledHelperBinary() else {
+      return false
+    }
+    return !FileManager.default.contentsEqual(atPath: Self.installedBinaryPath, andPath: bundled)
+  }
+
   var isConnected: Bool {
     lock.lock()
     defer { lock.unlock() }
@@ -30,6 +37,7 @@ final class HelperClientService {
   // so launchd Socket Activation keeps 0 helper processes running (0 CPU / 0 RAM).
   func inspectStatus() -> [String: Any] {
     let installed = isInstalled
+    let outdated = needsUpdate
     lock.lock()
     let fd = activeFd
     lock.unlock()
@@ -37,6 +45,7 @@ final class HelperClientService {
     if fd < 0 {
       return [
         "installed": installed,
+        "needsUpdate": outdated,
         "running": false,
         "mode": "idle",
         "killSwitchLocked": false,
@@ -44,7 +53,9 @@ final class HelperClientService {
         "pfAnchor": "com.apple/050.tunbridge",
         "activeRules": "",
         "socksPort": 0,
-        "message": installed ? "授权服务已就绪 (空闲 0 进程)" : "尚未安装按需授权服务",
+        "message": installed
+          ? (outdated ? "检测到新版底层引擎，建议点击「更新授权服务」" : "授权服务已就绪 (空闲 0 进程)")
+          : "尚未安装按需授权服务",
       ]
     }
 
@@ -68,6 +79,7 @@ final class HelperClientService {
       }
       return [
         "installed": installed,
+        "needsUpdate": outdated,
         "running": running,
         "mode": mode,
         "killSwitchLocked": locked,
@@ -82,6 +94,7 @@ final class HelperClientService {
     closePersistentConnection()
     return [
       "installed": installed,
+      "needsUpdate": outdated,
       "running": false,
       "mode": "idle",
       "killSwitchLocked": false,
@@ -94,6 +107,7 @@ final class HelperClientService {
   }
 
   func installHelper() -> [String: Any] {
+    _ = stopVpnBridge()
     guard let bundledBin = findBundledHelperBinary() else {
       return [
         "succeeded": false,
@@ -172,7 +186,8 @@ final class HelperClientService {
     return [
       "succeeded": true,
       "installed": isInstalled,
-      "message": "按需授权服务已安装（空闲 0 进程常驻，后续开关免密）",
+      "needsUpdate": needsUpdate,
+      "message": "按需授权服务已安装/更新为最新版本（空闲 0 进程常驻，后续开关免密）",
     ]
   }
 

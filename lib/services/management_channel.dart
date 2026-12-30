@@ -132,6 +132,7 @@ class ManagementChannelClient {
     }
     return HelperStatusInfo(
       installed: raw['installed'] as bool,
+      needsUpdate: (raw['needsUpdate'] as bool?) ?? false,
       running: raw['running'] as bool,
       mode: raw['mode'] as String,
       killSwitchLocked: raw['killSwitchLocked'] as bool,
@@ -230,6 +231,91 @@ class ManagementChannelClient {
     return _parseHelperAction(raw);
   }
 
+  Future<AdbRuntimeStatus> inspectAdbStatus({
+    required String hotspotSubnet,
+  }) async {
+    final Map<Object?, Object?>? raw = await _channel
+        .invokeMethod<Map<Object?, Object?>>(
+          'inspectAdbStatus',
+          <String, Object>{'hotspotSubnet': hotspotSubnet},
+        );
+    if (raw == null) {
+      throw StateError('inspectAdbStatus returned empty payload');
+    }
+    final List<Object?> rawDevices =
+        (raw['devices'] as List<Object?>?) ?? const <Object?>[];
+    return AdbRuntimeStatus(
+      adbAvailable: raw['adbAvailable'] as bool,
+      adbPath: raw['adbPath'] as String,
+      devices: rawDevices
+          .map((e) => _parseAdbDevice(e as Map<Object?, Object?>))
+          .toList(growable: false),
+    );
+  }
+
+  Future<AdbActionResult> adbConnect({
+    required String host,
+    required int port,
+  }) async {
+    final Map<Object?, Object?>? raw = await _channel
+        .invokeMethod<Map<Object?, Object?>>(
+          'adbConnect',
+          <String, Object>{
+            'host': host,
+            'port': port,
+          },
+        );
+    if (raw == null) {
+      throw StateError('adbConnect returned empty payload');
+    }
+    return _parseAdbAction(raw);
+  }
+
+  Future<AdbActionResult> adbPair({
+    required String host,
+    required int pairingPort,
+    required String pairingCode,
+    int connectPort = 0,
+  }) async {
+    final Map<Object?, Object?>? raw = await _channel
+        .invokeMethod<Map<Object?, Object?>>(
+          'adbPair',
+          <String, Object>{
+            'host': host,
+            'pairingPort': pairingPort,
+            'pairingCode': pairingCode,
+            'connectPort': connectPort,
+          },
+        );
+    if (raw == null) {
+      throw StateError('adbPair returned empty payload');
+    }
+    return _parseAdbAction(raw);
+  }
+
+  Future<AdbActionResult> adbDisconnect({
+    required String endpoint,
+  }) async {
+    final Map<Object?, Object?>? raw = await _channel
+        .invokeMethod<Map<Object?, Object?>>(
+          'adbDisconnect',
+          <String, Object>{'endpoint': endpoint},
+        );
+    if (raw == null) {
+      throw StateError('adbDisconnect returned empty payload');
+    }
+    return _parseAdbAction(raw);
+  }
+
+  Future<AdbActionResult> adbRestartServer() async {
+    final Map<Object?, Object?>? raw = await _channel
+        .invokeMethod<Map<Object?, Object?>>('adbRestartServer');
+    if (raw == null) {
+      throw StateError('adbRestartServer returned empty payload');
+    }
+    return _parseAdbAction(raw);
+  }
+
   static AutoResumePreferences _parsePreferences(Map<Object?, Object?> raw) {
     final String modeStr = raw['autoStartMode'] as String;
     return AutoResumePreferences(
@@ -297,6 +383,27 @@ class ManagementChannelClient {
       name: m['name'] as String,
       passed: m['passed'] as bool,
       detail: m['detail'] as String,
+    );
+  }
+
+  static AdbWirelessDevice _parseAdbDevice(Map<Object?, Object?> raw) {
+    return AdbWirelessDevice(
+      id: raw['id'] as String,
+      deviceName: raw['deviceName'] as String,
+      ipAddress: raw['ipAddress'] as String,
+      connectPort: (raw['connectPort'] as num).toInt(),
+      pairingPort: (raw['pairingPort'] as num).toInt(),
+      state: raw['state'] as String,
+      serial: raw['serial'] as String,
+      apiLevel: raw['apiLevel'] as String,
+      onHotspot: raw['onHotspot'] as bool,
+    );
+  }
+
+  static AdbActionResult _parseAdbAction(Map<Object?, Object?> raw) {
+    return AdbActionResult(
+      succeeded: raw['succeeded'] as bool,
+      message: raw['message'] as String,
     );
   }
 }

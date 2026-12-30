@@ -10,15 +10,21 @@ void main() {
   const MethodChannel mgmtChannel = MethodChannel('com.tunbridge/management');
 
   bool helperInstalled = true;
+  bool helperNeedsUpdate = true;
   bool vpnRunning = false;
   bool directBypassRunning = false;
   bool bridgeUp = true;
+  bool adbConnected = false;
+  String lastPairedCode = '';
 
   setUp(() {
     helperInstalled = true;
+    helperNeedsUpdate = true;
     vpnRunning = false;
     directBypassRunning = false;
     bridgeUp = true;
+    adbConnected = false;
+    lastPairedCode = '';
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(mgmtChannel, (MethodCall call) async {
@@ -70,6 +76,7 @@ void main() {
         case 'inspectHelperStatus':
           return <String, Object>{
             'installed': helperInstalled,
+            'needsUpdate': helperNeedsUpdate,
             'running': vpnRunning || directBypassRunning,
             'mode': vpnRunning
                 ? 'vpn'
@@ -77,11 +84,18 @@ void main() {
             'killSwitchLocked': false,
             'utunName': vpnRunning ? 'utun9' : '',
             'pfAnchor': 'com.apple/050.tunbridge',
-            'activeRules': vpnRunning
-                ? '# live memory anchor'
-                : (directBypassRunning ? '# direct bypass anchor' : ''),
+            'activeRules': '',
             'socksPort': vpnRunning ? 7897 : 0,
             'message': vpnRunning ? '运行中' : '空闲 0 进程',
+          };
+        case 'installHelper':
+          helperInstalled = true;
+          helperNeedsUpdate = false;
+          return <String, Object>{
+            'succeeded': true,
+            'installed': true,
+            'needsUpdate': false,
+            'message': '按需授权服务已更新为最新版本',
           };
         case 'startDirectBypass':
           vpnRunning = false;
@@ -93,7 +107,7 @@ void main() {
             'killSwitchLocked': false,
             'utunName': '',
             'pfAnchor': 'com.apple/050.tunbridge',
-            'activeRules': '# direct bypass anchor',
+            'activeRules': '',
             'socksPort': 0,
             'message': '已启用热点直连跳过宿主机 VPN',
           };
@@ -144,6 +158,50 @@ void main() {
             'snapshotId': 'SNAP-20261228-163000',
             'summary': '基线核对通过',
             'checks': <Map<String, Object>>[],
+          };
+        case 'inspectAdbStatus':
+          return <String, Object>{
+            'adbAvailable': true,
+            'adbPath': '/Users/maolin/Library/Android/sdk/platform-tools/adb',
+            'devices': <Map<String, Object>>[
+              <String, Object>{
+                'id': '192.168.2.2',
+                'deviceName': 'M2102J2SC',
+                'ipAddress': '192.168.2.2',
+                'connectPort': 42161,
+                'pairingPort': 0,
+                'state': adbConnected ? 'connected' : 'discovered',
+                'serial': adbConnected ? '192.168.2.2:42161' : '',
+                'apiLevel': '36',
+                'onHotspot': true,
+              },
+            ],
+          };
+        case 'adbConnect':
+          adbConnected = true;
+          return <String, Object>{
+            'succeeded': true,
+            'message': 'connected to 192.168.2.2:42161',
+          };
+        case 'adbPair':
+          final Map<Object?, Object?> args =
+              (call.arguments as Map<Object?, Object?>?) ?? <Object?, Object?>{};
+          lastPairedCode = args['pairingCode'] as String? ?? '';
+          adbConnected = true;
+          return <String, Object>{
+            'succeeded': true,
+            'message': '配对成功，已自动连接 192.168.2.2:42161',
+          };
+        case 'adbDisconnect':
+          adbConnected = false;
+          return <String, Object>{
+            'succeeded': true,
+            'message': 'disconnected 192.168.2.2:42161',
+          };
+        case 'adbRestartServer':
+          return <String, Object>{
+            'succeeded': true,
+            'message': '已重启 ADB 服务',
           };
         default:
           return true;
@@ -242,6 +300,51 @@ void main() {
     expect(find.text('运行中 (跳过宿主机 VPN 直连)'), findsOneWidget);
     expect(find.text('未开启 (内核直连绕过 TUN 中)'), findsOneWidget);
 
+    // Verify 1-click helper update button appears when installed helper binary differs
+    expect(find.text('更新授权服务'), findsOneWidget);
+    await tester.tap(find.text('更新授权服务'));
+    await tester.pumpAndSettle();
+    expect(find.text('更新授权服务'), findsNothing);
+
+    // Verify ADB Wireless Debugging Bonjour discovery, 1-click connect, disconnect & pairing dialog
+    expect(find.text('ADB 无线调试 (1)'), findsOneWidget);
+    expect(find.text('M2102J2SC'), findsOneWidget);
+    expect(find.text('192.168.2.2:42161'), findsOneWidget);
+
+    final Finder connectBtn = find.text('一键连接');
+    await tester.ensureVisible(connectBtn);
+    await tester.tap(connectBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('ADB 已连接'), findsOneWidget);
+
+    final Finder disconnectBtn = find.text('断开');
+    await tester.ensureVisible(disconnectBtn);
+    await tester.tap(disconnectBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('发现无线调试'), findsOneWidget);
+
+    // Test pairing dialog flow -> pair & auto-connect
+    final Finder pairBtn = find.text('配对码配对');
+    await tester.ensureVisible(pairBtn);
+    await tester.tap(pairBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('ADB 无线调试配对与连接'), findsOneWidget);
+
+    final Finder textFields = find.byType(EditableText);
+    expect(textFields, findsNWidgets(3));
+    await tester.enterText(textFields.at(1), '38887');
+    await tester.enterText(textFields.at(2), '654321');
+    await tester.tap(find.text('开始配对并连接'));
+    await tester.pumpAndSettle();
+    expect(lastPairedCode, '654321');
+    expect(find.text('ADB 已连接'), findsOneWidget);
+
+    // Test Reset ADB Server button
+    final Finder resetBtn = find.text('重置 ADB 服务');
+    await tester.ensureVisible(resetBtn);
+    await tester.tap(resetBtn);
+    await tester.pumpAndSettle();
+
     // Verify remaining 3 analysis tabs
     await tester.tap(find.text('代理与网络'));
     await tester.pumpAndSettle();
@@ -250,12 +353,15 @@ void main() {
     await tester.tap(find.text('规则与引擎'));
     await tester.pumpAndSettle();
     expect(find.text('下次启动自动恢复'), findsOneWidget);
+    expect(find.textContaining('224.0.0.0/4'), findsOneWidget);
+    expect(find.textContaining('ff02::/16'), findsOneWidget);
     expect(find.textContaining('方式 1：零配置改动'), findsOneWidget);
     expect(find.textContaining('方式 2：实验性自动拉起热点'), findsOneWidget);
 
     await tester.tap(find.text('快照与日志'));
     await tester.pumpAndSettle();
     expect(find.text('网络配置快照与基线还原记录'), findsOneWidget);
+    expect(find.text('ADB'), findsWidgets);
     await tester.tap(find.text('核对恢复状态'));
     await tester.pumpAndSettle();
     expect(find.text('基线核对通过'), findsWidgets);

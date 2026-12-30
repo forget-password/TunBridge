@@ -29,10 +29,10 @@ type DirectRuleConfig struct {
 var tokenRegexp = regexp.MustCompile(`Token\s*:\s*([0-9]+)`)
 
 func GenerateRules(cfg RuleConfig) string {
-	ipv6Rules := `pass quick on $bridge_if inet6 proto ipv6-icmp from fe80::/10 to fe80::/10
-block return-icmp6 in quick on $bridge_if inet6 from any to ! fe80::/10 tag HOTSPOT_CLIENT`
+	ipv6Rules := `pass quick on $bridge_if inet6 from { ::, fe80::/10 } to { fe80::/10, ff02::/16 } no state
+block return-icmp6 in quick on $bridge_if inet6 all tag HOTSPOT_CLIENT`
 	if !cfg.BlockIPv6 {
-		ipv6Rules = `pass quick on $bridge_if inet6 proto ipv6-icmp from fe80::/10 to fe80::/10`
+		ipv6Rules = `pass quick on $bridge_if inet6 from { ::, fe80::/10 } to { fe80::/10, ff02::/16 } no state`
 	}
 
 	return fmt.Sprintf(`# Memory-only PF sub-anchor (VPN Tunnel): %s
@@ -51,6 +51,7 @@ rdr pass on $bridge_if inet proto { tcp, udp } from $hotspot_net to any port 53 
 %s
 
 pass in quick on $bridge_if inet proto udp from any port = 68 to any port = 67
+pass quick on $bridge_if inet from $hotspot_net to { $hotspot_net, 224.0.0.0/4, 255.255.255.255 } no state
 pass in quick on $bridge_if inet proto icmp all icmp-type { echoreq, unreach }
 pass in quick on $bridge_if route-to ($utun_h %s) inet proto { tcp, udp, icmp } from $hotspot_net to ! $hotspot_net tag HOTSPOT_CLIENT keep state
 pass on $utun_h all keep state
@@ -83,6 +84,8 @@ scrub on $bridge_if all max-mss 1360 fragment reassemble
 nat on $upstream_if inet from $hotspot_net to any -> ($upstream_if)
 
 pass in quick on $bridge_if inet proto udp from any port = 68 to any port = 67
+pass quick on $bridge_if inet from $hotspot_net to { $hotspot_net, 224.0.0.0/4, 255.255.255.255 } no state
+pass quick on $bridge_if inet6 from { ::, fe80::/10 } to { fe80::/10, ff02::/16 } no state
 pass in quick on $bridge_if inet proto icmp all icmp-type { echoreq, unreach }
 pass in quick on $bridge_if route-to ($upstream_if $upstream_gw) inet from $hotspot_net to ! $hotspot_net keep state
 `,

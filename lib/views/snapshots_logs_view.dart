@@ -13,7 +13,14 @@ class SnapshotsLogsView extends StatelessWidget {
 
   final TunBridgeController controller;
 
-  static const List<String> _filters = ['ALL', 'AUDIT', 'GUARD', 'PF', 'CORE'];
+  static const List<String> _filters = [
+    'ALL',
+    'AUDIT',
+    'GUARD',
+    'PF',
+    'ADB',
+    'CORE',
+  ];
 
   @override
   Widget build(BuildContext context) {

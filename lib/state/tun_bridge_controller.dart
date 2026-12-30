@@ -15,23 +15,29 @@ class TunBridgeController extends ChangeNotifier {
     if (enableLiveTicker) {
       _pollTimer = Timer.periodic(
         const Duration(milliseconds: 1500),
-        (_) => refreshDiagnostics(),
+        (_) => refreshDiagnostics(skipIfBusy: true),
       );
     }
   }
+
+  static const int _maxLogEntries = 200;
 
   final bool enableLiveTicker;
   final DiagnosticsChannelClient diagnosticsClient;
   final ManagementChannelClient managementClient;
   Timer? _pollTimer;
+  Future<void>? _inFlightRefresh;
+  bool _disposed = false;
   bool _initialBaselineRecorded = false;
   bool _autoResumeHandled = false;
   bool _busyHelperAction = false;
+  bool _busyAdbAction = false;
 
   HotspotRuntimeInfo? hotspotRuntime;
   HostVpnHealthReport? hostVpnHealth;
   BaselineVerificationReport? latestVerification;
   HelperStatusInfo? helperStatus;
+  AdbRuntimeStatus? adbStatus;
 
   NavigationSection _currentSection = NavigationSection.overview;
   AppLanguage _language = AppLanguage.zh;
@@ -96,7 +102,13 @@ class TunBridgeController extends ChangeNotifier {
   bool get vpnBridgeActive => _vpnBridgeState != HotspotLifecycleState.stopped;
   bool get directBypassActive => _helperMode == 'direct_bypass';
   bool get helperInstalled => helperStatus?.installed ?? false;
+  bool get helperNeedsUpdate => helperStatus?.needsUpdate ?? false;
   bool get isBusyHelperAction => _busyHelperAction;
+  bool get isBusyAdbAction => _busyAdbAction;
+  bool get adbAvailable => adbStatus?.adbAvailable ?? false;
+  String get adbPath => adbStatus?.adbPath ?? '';
+  List<AdbWirelessDevice> get adbDevices =>
+      List.unmodifiable(adbStatus?.devices ?? const <AdbWirelessDevice>[]);
 
   Ipv6PolicyMode get ipv6PolicyMode => _ipv6PolicyMode;
   InternetSharingControlMode get sharingControlMode => _sharingControlMode;
@@ -572,7 +584,26 @@ class TunBridgeController extends ChangeNotifier {
 
   // MARK: - Live Polling
 
-  Future<void> refreshDiagnostics() async {
+  Future<void> refreshDiagnostics({bool skipIfBusy = false}) async {
+    if (_disposed) return;
+    if (_inFlightRefresh != null) {
+      if (skipIfBusy) return;
+      await _inFlightRefresh;
+      if (_disposed) return;
+    }
+
+    final Future<void> task = _performRefreshDiagnostics();
+    _inFlightRefresh = task;
+    try {
+      await task;
+    } finally {
+      if (identical(_inFlightRefresh, task)) {
+        _inFlightRefresh = null;
+      }
+    }
+  }
+
+  Future<void> _performRefreshDiagnostics() async {
     try {
       final LiveDiagnosticsSnapshot snap =
           await diagnosticsClient.collectSnapshot();
@@ -613,6 +644,12 @@ class TunBridgeController extends ChangeNotifier {
         if (rt.bridgeUp) {
           _hotspotResumeBanner = '';
         }
+      } catch (_) {}
+
+      try {
+        adbStatus = await managementClient.inspectAdbStatus(
+          hotspotSubnet: hotspotSubnet,
+        );
       } catch (_) {}
 
       try {
@@ -707,7 +744,9 @@ class TunBridgeController extends ChangeNotifier {
         );
       }
 
-      notifyListeners();
+      if (!_disposed) {
+        notifyListeners();
+      }
     } catch (error) {
       _appendLog(
         timestamp: _formattedTime(),
@@ -715,7 +754,9 @@ class TunBridgeController extends ChangeNotifier {
         severity: LogSeverity.warning,
         message: '诊断通道读取异常: $error',
       );
-      notifyListeners();
+      if (!_disposed) {
+        notifyListeners();
+      }
     }
   }
 
@@ -811,6 +852,124 @@ class TunBridgeController extends ChangeNotifier {
     ];
   }
 
+  // MARK: - ADB Wireless Debugging Actions
+
+  Future<String> connectAdbDevice({
+    required String host,
+    required int port,
+  }) async {
+    if (_busyAdbAction) return '';
+    _busyAdbAction = true;
+    notifyListeners();
+    try {
+      final AdbActionResult res = await managementClient.adbConnect(
+        host: host,
+        port: port,
+      );
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'ADB',
+        severity: res.succeeded ? LogSeverity.info : LogSeverity.warning,
+        message: res.message,
+      );
+      try {
+        adbStatus = await managementClient.inspectAdbStatus(
+          hotspotSubnet: hotspotSubnet,
+        );
+      } catch (_) {}
+      return res.message;
+    } finally {
+      _busyAdbAction = false;
+      notifyListeners();
+    }
+  }
+
+  Future<AdbActionResult> pairAdbDevice({
+    required String host,
+    required int pairingPort,
+    required String pairingCode,
+    int connectPort = 0,
+  }) async {
+    if (_busyAdbAction) {
+      return const AdbActionResult(succeeded: false, message: 'ADB 操作执行中，请稍候');
+    }
+    _busyAdbAction = true;
+    notifyListeners();
+    try {
+      final AdbActionResult res = await managementClient.adbPair(
+        host: host,
+        pairingPort: pairingPort,
+        pairingCode: pairingCode,
+        connectPort: connectPort,
+      );
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'ADB',
+        severity: res.succeeded ? LogSeverity.audit : LogSeverity.warning,
+        message: res.message,
+      );
+      try {
+        adbStatus = await managementClient.inspectAdbStatus(
+          hotspotSubnet: hotspotSubnet,
+        );
+      } catch (_) {}
+      return res;
+    } finally {
+      _busyAdbAction = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String> disconnectAdbDevice(String endpoint) async {
+    if (_busyAdbAction) return '';
+    _busyAdbAction = true;
+    notifyListeners();
+    try {
+      final AdbActionResult res = await managementClient.adbDisconnect(
+        endpoint: endpoint,
+      );
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'ADB',
+        severity: res.succeeded ? LogSeverity.info : LogSeverity.warning,
+        message: res.message,
+      );
+      try {
+        adbStatus = await managementClient.inspectAdbStatus(
+          hotspotSubnet: hotspotSubnet,
+        );
+      } catch (_) {}
+      return res.message;
+    } finally {
+      _busyAdbAction = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String> restartAdbServer() async {
+    if (_busyAdbAction) return '';
+    _busyAdbAction = true;
+    notifyListeners();
+    try {
+      final AdbActionResult res = await managementClient.adbRestartServer();
+      _appendLog(
+        timestamp: _formattedTime(),
+        subsystem: 'ADB',
+        severity: res.succeeded ? LogSeverity.audit : LogSeverity.warning,
+        message: res.message,
+      );
+      try {
+        adbStatus = await managementClient.inspectAdbStatus(
+          hotspotSubnet: hotspotSubnet,
+        );
+      } catch (_) {}
+      return res.message;
+    } finally {
+      _busyAdbAction = false;
+      notifyListeners();
+    }
+  }
+
   String get generatedPfAnchorRules {
     if (activePfRules.isNotEmpty) {
       return activePfRules;
@@ -819,9 +978,9 @@ class TunBridgeController extends ChangeNotifier {
         upstreamInterface.isEmpty ? 'en7' : upstreamInterface;
     final String ipv6Rules = _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard
         ? '''
-pass quick on \$bridge_if inet6 proto ipv6-icmp from fe80::/10 to fe80::/10
-block return-icmp6 in quick on \$bridge_if inet6 from any to ! fe80::/10 tag HOTSPOT_CLIENT'''
-        : 'pass quick on \$bridge_if inet6 proto ipv6-icmp from fe80::/10 to fe80::/10';
+pass quick on \$bridge_if inet6 from { ::, fe80::/10 } to { fe80::/10, ff02::/16 } no state
+block return-icmp6 in quick on \$bridge_if inet6 all tag HOTSPOT_CLIENT'''
+        : 'pass quick on \$bridge_if inet6 from { ::, fe80::/10 } to { fe80::/10, ff02::/16 } no state';
 
     return '''
 # Memory-only PF sub-anchor: $pfAnchorName (0 edits to /etc/pf.conf)
@@ -840,6 +999,7 @@ rdr pass on \$bridge_if inet proto { tcp, udp } from \$hotspot_net to any port 5
 $ipv6Rules
 
 pass in quick on \$bridge_if inet proto udp from any port = 68 to any port = 67
+pass quick on \$bridge_if inet from \$hotspot_net to { \$hotspot_net, 224.0.0.0/4, 255.255.255.255 } no state
 pass in quick on \$bridge_if inet proto icmp all icmp-type { echoreq, unreach }
 pass in quick on \$bridge_if route-to (\$utun_h $dedicatedUtunPeerIp) inet proto { tcp, udp, icmp } from \$hotspot_net to ! \$hotspot_net tag HOTSPOT_CLIENT keep state
 pass on \$utun_h all keep state
@@ -1007,6 +1167,9 @@ tunnel:
         message: message,
       ),
     );
+    if (_logs.length > _maxLogEntries) {
+      _logs.removeRange(_maxLogEntries, _logs.length);
+    }
   }
 
   String _formattedTime() {
@@ -1019,6 +1182,7 @@ tunnel:
 
   @override
   void dispose() {
+    _disposed = true;
     _pollTimer?.cancel();
     super.dispose();
   }

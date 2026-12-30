@@ -65,6 +65,7 @@ class DashboardView extends StatelessWidget {
           ),
         ),
         _buildTopologyAndSelfCheckCard(),
+        _buildAdbWirelessCard(context),
         _buildConnectedDevicesCard(),
       ],
     );
@@ -334,12 +335,30 @@ class DashboardView extends StatelessWidget {
                             : controller.installPrivilegedHelper,
                       )
                     else
-                      MacButton(
-                        label: s.btnUninstallHelper,
-                        compact: true,
-                        onPressed: controller.isBusyHelperAction
-                            ? null
-                            : controller.uninstallPrivilegedHelper,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 6,
+                        children: [
+                          if (controller.helperNeedsUpdate)
+                            MacButton(
+                              label: controller.isBusyHelperAction
+                                  ? s.btnInstalling
+                                  : s.btnUpdateHelper,
+                              compact: true,
+                              primary: true,
+                              tintColor: MacDesktopPalette.amber,
+                              onPressed: controller.isBusyHelperAction
+                                  ? null
+                                  : controller.installPrivilegedHelper,
+                            ),
+                          MacButton(
+                            label: s.btnUninstallHelper,
+                            compact: true,
+                            onPressed: controller.isBusyHelperAction
+                                ? null
+                                : controller.uninstallPrivilegedHelper,
+                          ),
+                        ],
                       ),
                   ],
                 ),
@@ -512,6 +531,321 @@ class DashboardView extends StatelessWidget {
             children: [
               for (final ProtocolCheckItem item in checks)
                 Expanded(child: _CompactCheckTile(item: item, strings: s)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openAdbPairDialog(
+    BuildContext context, {
+    AdbWirelessDevice? device,
+    bool initialPairMode = true,
+  }) {
+    final String defaultHost = device?.ipAddress ??
+        (controller.connectedClients.isNotEmpty
+            ? controller.connectedClients.first.ipAddress
+            : '192.168.2.2');
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => _AdbPairConnectDialog(
+        controller: controller,
+        initialHost: defaultHost,
+        initialPairingPort:
+            (device != null && device.pairingPort > 0) ? '${device.pairingPort}' : '',
+        initialConnectPort:
+            (device != null && device.connectPort > 0) ? '${device.connectPort}' : '',
+        initialPairMode: initialPairMode,
+        onCompleted: (msg) {
+          if (msg.isNotEmpty && context.mounted) {
+            _showNotice(context, msg);
+          }
+        },
+      ),
+    );
+  }
+
+  Widget _buildAdbWirelessCard(BuildContext context) {
+    final AppStrings s = controller.tr;
+    final List<AdbWirelessDevice> devices = controller.adbDevices;
+    final bool busy = controller.isBusyAdbAction;
+
+    return MacCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 10,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 8,
+                children: [
+                  Text(
+                    s.adbSectionTitle(devices.length),
+                    style: const TextStyle(
+                      color: MacDesktopPalette.textSecondary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                  MonoTag(
+                    text: controller.adbAvailable
+                        ? s.adbBonjourTag
+                        : s.adbNotInstalledTag,
+                    color: controller.adbAvailable
+                        ? MacDesktopPalette.accentSky
+                        : MacDesktopPalette.amber,
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 8,
+                children: [
+                  MacButton(
+                    label: s.btnAdbManual,
+                    compact: true,
+                    icon: CupertinoIcons.qrcode_viewfinder,
+                    onPressed: busy
+                        ? null
+                        : () => _openAdbPairDialog(
+                              context,
+                              initialPairMode: true,
+                            ),
+                  ),
+                  MacButton(
+                    label: s.btnAdbResetServer,
+                    compact: true,
+                    icon: CupertinoIcons.refresh,
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            final String msg =
+                                await controller.restartAdbServer();
+                            if (msg.isNotEmpty && context.mounted) {
+                              _showNotice(context, msg);
+                            }
+                          },
+                  ),
+                ],
+              ),
+            ],
+          ),
+          if (devices.isEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              decoration: BoxDecoration(
+                color: MacDesktopPalette.insetBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: MacDesktopPalette.border),
+              ),
+              child: Row(
+                spacing: 10,
+                children: [
+                  const Icon(
+                    CupertinoIcons.device_phone_portrait,
+                    size: 16,
+                    color: MacDesktopPalette.textMuted,
+                  ),
+                  Expanded(
+                    child: Text(
+                      s.adbEmptyHint,
+                      style: const TextStyle(
+                        color: MacDesktopPalette.textMuted,
+                        fontSize: 11.8,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: [
+                for (final AdbWirelessDevice dev in devices)
+                  _buildAdbDeviceRow(context, dev, busy),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdbDeviceRow(
+    BuildContext context,
+    AdbWirelessDevice dev,
+    bool busy,
+  ) {
+    final AppStrings s = controller.tr;
+    final (String statusLabel, Color statusColor) = switch (dev.state) {
+      'connected' => (s.adbStateConnected, MacDesktopPalette.emerald),
+      'unauthorized' => (s.adbStateUnauthorized, MacDesktopPalette.amber),
+      'offline' => (s.adbStateOffline, MacDesktopPalette.crimson),
+      'pairing_ready' => (
+          s.adbStatePairingReady(dev.pairingPort),
+          MacDesktopPalette.amber,
+        ),
+      _ => (s.adbStateDiscovered, MacDesktopPalette.accentSky),
+    };
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: MacDesktopPalette.insetBg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: dev.isConnected
+              ? MacDesktopPalette.emerald.withValues(alpha: 0.45)
+              : (dev.hasPairingPort
+                  ? MacDesktopPalette.amber.withValues(alpha: 0.5)
+                  : MacDesktopPalette.border),
+        ),
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 10,
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Icon(
+                  CupertinoIcons.device_phone_portrait,
+                  size: 16,
+                  color: statusColor,
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 3,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 6,
+                    children: [
+                      Text(
+                        dev.deviceName,
+                        style: const TextStyle(
+                          color: MacDesktopPalette.textPrimary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (dev.onHotspot)
+                        MonoTag(
+                          text: s.adbTagHotspot,
+                          color: MacDesktopPalette.emerald,
+                        ),
+                      if (dev.apiLevel.isNotEmpty)
+                        MonoTag(
+                          text: 'API ${dev.apiLevel}',
+                          color: MacDesktopPalette.textSecondary,
+                        ),
+                    ],
+                  ),
+                  Text(
+                    dev.hasConnectPort
+                        ? '${dev.ipAddress}:${dev.connectPort}'
+                        : (dev.hasPairingPort
+                            ? '${dev.ipAddress}:${dev.pairingPort}'
+                            : dev.ipAddress),
+                    style: const TextStyle(
+                      fontFamily: MacDesktopPalette.monoFont,
+                      color: MacDesktopPalette.textSecondary,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 8,
+            children: [
+              StatusPill(label: statusLabel, color: statusColor),
+              if (dev.isConnected)
+                MacButton(
+                  label: s.btnAdbDisconnect,
+                  compact: true,
+                  tintColor: MacDesktopPalette.crimson,
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final String msg = await controller
+                              .disconnectAdbDevice(dev.disconnectTarget);
+                          if (msg.isNotEmpty && context.mounted) {
+                            _showNotice(context, msg);
+                          }
+                        },
+                )
+              else ...[
+                if (dev.hasPairingPort || !dev.hasConnectPort)
+                  MacButton(
+                    label: s.btnAdbPair,
+                    compact: true,
+                    primary: dev.hasPairingPort,
+                    tintColor:
+                        dev.hasPairingPort ? MacDesktopPalette.amber : null,
+                    onPressed: busy
+                        ? null
+                        : () => _openAdbPairDialog(
+                              context,
+                              device: dev,
+                              initialPairMode: true,
+                            ),
+                  ),
+                if (dev.hasConnectPort) ...[
+                  if (!dev.hasPairingPort)
+                    MacButton(
+                      label: s.btnAdbPair,
+                      compact: true,
+                      onPressed: busy
+                          ? null
+                          : () => _openAdbPairDialog(
+                                context,
+                                device: dev,
+                                initialPairMode: true,
+                              ),
+                    ),
+                  MacButton(
+                    label: s.btnAdbConnect,
+                    compact: true,
+                    primary: !dev.hasPairingPort,
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            final String msg =
+                                await controller.connectAdbDevice(
+                              host: dev.ipAddress,
+                              port: dev.connectPort,
+                            );
+                            if (msg.isNotEmpty && context.mounted) {
+                              _showNotice(context, msg);
+                            }
+                          },
+                  ),
+                ],
+              ],
             ],
           ),
         ],
@@ -841,6 +1175,300 @@ class _TableHead extends StatelessWidget {
         color: MacDesktopPalette.textMuted,
         fontSize: 11,
         fontWeight: FontWeight.w600,
+      ),
+    );
+  }
+}
+
+class _AdbPairConnectDialog extends StatefulWidget {
+  const _AdbPairConnectDialog({
+    required this.controller,
+    required this.initialHost,
+    required this.initialPairingPort,
+    required this.initialConnectPort,
+    required this.initialPairMode,
+    required this.onCompleted,
+  });
+
+  final TunBridgeController controller;
+  final String initialHost;
+  final String initialPairingPort;
+  final String initialConnectPort;
+  final bool initialPairMode;
+  final ValueChanged<String> onCompleted;
+
+  @override
+  State<_AdbPairConnectDialog> createState() => _AdbPairConnectDialogState();
+}
+
+class _AdbPairConnectDialogState extends State<_AdbPairConnectDialog> {
+  late bool _pairMode;
+  late final TextEditingController _hostCtrl;
+  late final TextEditingController _pairingPortCtrl;
+  late final TextEditingController _pairingCodeCtrl;
+  late final TextEditingController _connectPortCtrl;
+  bool _submitting = false;
+  String _errorMessage = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _pairMode = widget.initialPairMode;
+    _hostCtrl = TextEditingController(text: widget.initialHost);
+    _pairingPortCtrl = TextEditingController(text: widget.initialPairingPort);
+    _pairingCodeCtrl = TextEditingController();
+    _connectPortCtrl = TextEditingController(
+      text: widget.initialConnectPort.isNotEmpty
+          ? widget.initialConnectPort
+          : '5555',
+    );
+  }
+
+  @override
+  void dispose() {
+    _hostCtrl.dispose();
+    _pairingPortCtrl.dispose();
+    _pairingCodeCtrl.dispose();
+    _connectPortCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    final String host = _hostCtrl.text.trim();
+    if (host.isEmpty) return;
+
+    setState(() {
+      _submitting = true;
+      _errorMessage = '';
+    });
+
+    if (_pairMode) {
+      final int pairPort = int.tryParse(_pairingPortCtrl.text.trim()) ?? 0;
+      final String code = _pairingCodeCtrl.text.trim();
+      final int connPort = int.tryParse(widget.initialConnectPort) ?? 0;
+      if (pairPort <= 0 || code.isEmpty) {
+        setState(() {
+          _submitting = false;
+          _errorMessage = '请填写有效的配对端口与 6 位配对码';
+        });
+        return;
+      }
+      final AdbActionResult res = await widget.controller.pairAdbDevice(
+        host: host,
+        pairingPort: pairPort,
+        pairingCode: code,
+        connectPort: connPort,
+      );
+      if (!mounted) return;
+      if (res.succeeded) {
+        Navigator.of(context).pop();
+        widget.onCompleted(res.message);
+      } else {
+        setState(() {
+          _submitting = false;
+          _errorMessage = res.message;
+        });
+      }
+    } else {
+      final int connPort = int.tryParse(_connectPortCtrl.text.trim()) ?? 0;
+      if (connPort <= 0) {
+        setState(() {
+          _submitting = false;
+          _errorMessage = '请填写有效的无线调试连接端口';
+        });
+        return;
+      }
+      final String msg = await widget.controller.connectAdbDevice(
+        host: host,
+        port: connPort,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onCompleted(msg);
+    }
+  }
+
+  Widget _buildInputField({
+    required String label,
+    required TextEditingController controller,
+    String? hint,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 5,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            color: MacDesktopPalette.textSecondary,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        SizedBox(
+          height: 34,
+          child: TextField(
+            controller: controller,
+            style: const TextStyle(
+              fontFamily: MacDesktopPalette.monoFont,
+              color: MacDesktopPalette.textPrimary,
+              fontSize: 12.5,
+            ),
+            decoration: InputDecoration(
+              hintText: hint,
+              hintStyle: const TextStyle(
+                color: MacDesktopPalette.textMuted,
+                fontSize: 12,
+              ),
+              filled: true,
+              fillColor: MacDesktopPalette.insetBg,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 8,
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(7),
+                borderSide: const BorderSide(color: MacDesktopPalette.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(7),
+                borderSide: const BorderSide(
+                  color: MacDesktopPalette.accentBlue,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final AppStrings s = widget.controller.tr;
+
+    return Dialog(
+      backgroundColor: MacDesktopPalette.cardBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: MacDesktopPalette.borderStrong, width: 1),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 14,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: [
+                  Text(
+                    s.adbDialogPairTitle,
+                    style: const TextStyle(
+                      color: MacDesktopPalette.textPrimary,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    s.adbDialogPairSubtitle,
+                    style: const TextStyle(
+                      color: MacDesktopPalette.textSecondary,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                spacing: 8,
+                children: [
+                  Expanded(
+                    child: MacButton(
+                      label: s.adbModePairAndConnect,
+                      primary: _pairMode,
+                      compact: true,
+                      onPressed: () => setState(() {
+                        _pairMode = true;
+                        _errorMessage = '';
+                      }),
+                    ),
+                  ),
+                  Expanded(
+                    child: MacButton(
+                      label: s.adbModeDirectConnect,
+                      primary: !_pairMode,
+                      compact: true,
+                      onPressed: () => setState(() {
+                        _pairMode = false;
+                        _errorMessage = '';
+                      }),
+                    ),
+                  ),
+                ],
+              ),
+              _buildInputField(
+                label: s.adbFieldHost,
+                controller: _hostCtrl,
+                hint: '192.168.2.2',
+              ),
+              if (_pairMode)
+                Row(
+                  spacing: 10,
+                  children: [
+                    Expanded(
+                      child: _buildInputField(
+                        label: s.adbFieldPairingPort,
+                        controller: _pairingPortCtrl,
+                        hint: '38887',
+                      ),
+                    ),
+                    Expanded(
+                      child: _buildInputField(
+                        label: s.adbFieldPairingCode,
+                        controller: _pairingCodeCtrl,
+                        hint: '123456',
+                      ),
+                    ),
+                  ],
+                )
+              else
+                _buildInputField(
+                  label: s.adbFieldConnectPort,
+                  controller: _connectPortCtrl,
+                  hint: '42161',
+                ),
+              if (_errorMessage.isNotEmpty)
+                Text(
+                  _errorMessage,
+                  style: const TextStyle(
+                    color: MacDesktopPalette.crimson,
+                    fontSize: 11.5,
+                  ),
+                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                spacing: 8,
+                children: [
+                  MacButton(
+                    label: s.btnCancel,
+                    onPressed:
+                        _submitting ? null : () => Navigator.of(context).pop(),
+                  ),
+                  MacButton(
+                    label: _pairMode ? s.btnConfirmPair : s.btnConfirmConnect,
+                    primary: true,
+                    onPressed: _submitting ? null : _submit,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

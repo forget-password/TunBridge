@@ -8,6 +8,7 @@ class MainFlutterWindow: NSWindow {
     snapshotManager: snapshotManager
   )
   private let helperClient = HelperClientService()
+  private let adbService = AdbWirelessService()
   private let diagnosticsQueue = DispatchQueue(
     label: "com.tunbridge.diagnostics.readonly",
     qos: .userInitiated
@@ -186,6 +187,54 @@ class MainFlutterWindow: NSWindow {
         let upstreamIf = args["upstreamIf"] as? String ?? ""
         self.diagnosticsQueue.async {
           let res = self.helperClient.tryEnableHotspotExperimental(upstreamIf: upstreamIf)
+          DispatchQueue.main.async {
+            result(res)
+          }
+        }
+      case "inspectAdbStatus":
+        let hotspotSubnet = args["hotspotSubnet"] as? String ?? "192.168.2.0/24"
+        self.diagnosticsQueue.async {
+          let st = self.adbService.inspectStatus(hotspotSubnet: hotspotSubnet)
+          DispatchQueue.main.async {
+            result(st)
+          }
+        }
+      case "adbConnect":
+        let host = args["host"] as? String ?? ""
+        let port = args["port"] as? Int ?? 0
+        self.diagnosticsQueue.async {
+          let res = self.adbService.connectDevice(host: host, port: port)
+          DispatchQueue.main.async {
+            result(res)
+          }
+        }
+      case "adbPair":
+        let host = args["host"] as? String ?? ""
+        let pairingPort = args["pairingPort"] as? Int ?? 0
+        let pairingCode = args["pairingCode"] as? String ?? ""
+        let connectPort = args["connectPort"] as? Int ?? 0
+        self.diagnosticsQueue.async {
+          let res = self.adbService.pairDevice(
+            host: host,
+            pairingPort: pairingPort,
+            pairingCode: pairingCode,
+            connectPort: connectPort
+          )
+          DispatchQueue.main.async {
+            result(res)
+          }
+        }
+      case "adbDisconnect":
+        let endpoint = args["endpoint"] as? String ?? ""
+        self.diagnosticsQueue.async {
+          let res = self.adbService.disconnectDevice(endpoint: endpoint)
+          DispatchQueue.main.async {
+            result(res)
+          }
+        }
+      case "adbRestartServer":
+        self.diagnosticsQueue.async {
+          let res = self.adbService.restartServerAndRefresh()
           DispatchQueue.main.async {
             result(res)
           }

@@ -299,6 +299,7 @@ class AutoResumePreferences {
 class HelperStatusInfo {
   const HelperStatusInfo({
     required this.installed,
+    this.needsUpdate = false,
     required this.running,
     required this.mode,
     required this.killSwitchLocked,
@@ -310,6 +311,7 @@ class HelperStatusInfo {
   });
 
   final bool installed;
+  final bool needsUpdate;
   final bool running;
   final String mode;
   final bool killSwitchLocked;
@@ -404,5 +406,59 @@ class DiagnosticLogEntry {
   final String timestamp;
   final String subsystem;
   final LogSeverity severity;
+  final String message;
+}
+
+class AdbWirelessDevice {
+  const AdbWirelessDevice({
+    required this.id,
+    required this.deviceName,
+    required this.ipAddress,
+    required this.connectPort,
+    required this.pairingPort,
+    required this.state,
+    required this.serial,
+    required this.apiLevel,
+    required this.onHotspot,
+  });
+
+  final String id;
+  final String deviceName;
+  final String ipAddress;
+  final int connectPort;
+  final int pairingPort;
+  final String state;
+  final String serial;
+  final String apiLevel;
+  final bool onHotspot;
+
+  bool get isConnected => state == 'connected';
+  bool get hasConnectPort => connectPort > 0;
+  bool get hasPairingPort => pairingPort > 0;
+  String get connectEndpoint =>
+      connectPort > 0 ? '$ipAddress:$connectPort' : ipAddress;
+  String get disconnectTarget =>
+      serial.isNotEmpty ? serial : connectEndpoint;
+}
+
+class AdbRuntimeStatus {
+  const AdbRuntimeStatus({
+    required this.adbAvailable,
+    required this.adbPath,
+    required this.devices,
+  });
+
+  final bool adbAvailable;
+  final String adbPath;
+  final List<AdbWirelessDevice> devices;
+}
+
+class AdbActionResult {
+  const AdbActionResult({
+    required this.succeeded,
+    required this.message,
+  });
+
+  final bool succeeded;
   final String message;
 }
