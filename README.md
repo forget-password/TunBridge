@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/icon.png" width="112" height="112" alt="TunBridge Icon" />
+</p>
+
 # TunBridge
 
 [![Release](https://img.shields.io/github/v/release/forget-password/TunBridge?display_name=tag)](https://github.com/forget-password/TunBridge/releases)
