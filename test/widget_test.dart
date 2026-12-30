@@ -397,6 +397,17 @@ void main() {
           'riskFindings': <Map<String, Object>>[],
         };
       }
+      if (call.method == 'refreshConnectedClients') {
+        return <Map<String, Object>>[
+          <String, Object>{
+            'hostname': 'Xiaomi-10S',
+            'ipAddress': '192.168.2.2',
+            'macAddress': '8c:aa:ce:94:6d:9e',
+            'activeSessions': 2,
+            'rateLabel': '在线',
+          },
+        ];
+      }
       return null;
     });
   });
@@ -532,11 +543,20 @@ void main() {
     await tester.pumpWidget(const TunBridgeApp(enableLiveTicker: false));
     await tester.pumpAndSettle();
 
-    // Navigate to Traffic Control tab
+    // Test Connected Devices top-right Refresh button (active liveness probe)
+    expect(find.text('接入设备 (0)'), findsOneWidget);
+    final Finder refreshDevicesBtn = find.text('刷新');
+    await tester.ensureVisible(refreshDevicesBtn);
+    await tester.tap(refreshDevicesBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('接入设备 (1)'), findsOneWidget);
+    expect(find.text('Xiaomi-10S'), findsOneWidget);
+
+    // Navigate to Traffic Control tab (already shows Xiaomi-10S from active refresh!)
     await tester.tap(find.text('设备与流量控制'));
     await tester.pumpAndSettle();
 
-    expect(find.text('单设备开关（黑名单）、分流与限速 (0)'), findsOneWidget);
+    expect(find.text('单设备开关（黑名单）、分流与限速 (1)'), findsOneWidget);
     expect(find.text('端口映射 (0)'), findsOneWidget);
     expect(find.text('自定义 DNS 规则 (0)'), findsOneWidget);
 

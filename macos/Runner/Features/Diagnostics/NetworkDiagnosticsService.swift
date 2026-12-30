@@ -49,7 +49,7 @@ final class NetworkDiagnosticsService {
     } ?? ""
 
     let scopedDns = PosixSystemProbe.readScopedDnsSummary()
-    let dhcpLeases = SystemEnvAndRiskInspector.readDhcpLeases()
+    let dhcpLeases = SystemEnvAndRiskInspector.readDhcpLeases(activeBridgeIf: activeHotspotBridge)
     let risks = SystemEnvAndRiskInspector.buildRiskFindings(
       routes: routes,
       upstreamGlobalIpv6: upstreamGlobalIpv6,
@@ -85,6 +85,25 @@ final class NetworkDiagnosticsService {
       "riskFindings": risks,
     ]
   }
+
+  func refreshConnectedClients() -> [[String: Any]] {
+    let rawIfaces = trafficCollector.collectRawInterfaces()
+    let routes = PosixSystemProbe.parseIpv4Routes()
+    let natPlist = PosixSystemProbe.readNatPlist()
+    let classifiedInterfaces = trafficCollector.classifyInterfaces(
+      raw: rawIfaces,
+      routes: routes,
+      mihomoUtuns: routes.splitRouteUtuns,
+      natPlist: natPlist
+    )
+    let activeHotspotBridge = classifiedInterfaces.first {
+      ($0["role"] as? String) == "hotspotBridge" && (($0["isActive"] as? Bool) == true)
+    }?["name"] as? String
+
+    return SystemEnvAndRiskInspector.probeAndRefreshDhcpLeases(
+      activeBridgeIf: activeHotspotBridge
+    )
+  }
 }
 
 final class DiagnosticsFeatureHandler: FlutterFeatureHandler {
@@ -95,7 +114,12 @@ final class DiagnosticsFeatureHandler: FlutterFeatureHandler {
   }
 
   var channelName: String { TunBridgeChannelName.diagnostics }
-  var supportedMethods: Set<String> { ["collectSnapshot"] }
+  var supportedMethods: Set<String> {
+    [
+      "collectSnapshot",
+      "refreshConnectedClients",
+    ]
+  }
 
   func handle(
     method: String,
@@ -103,11 +127,19 @@ final class DiagnosticsFeatureHandler: FlutterFeatureHandler {
     queue: DispatchQueue,
     result: @escaping FlutterResult
   ) {
-    queue.async { [service] in
-      let payload = service.collectSnapshot()
-      DispatchQueue.main.async {
-        result(payload)
+    switch method {
+    case "collectSnapshot":
+      queue.async { [service] in
+        let payload = service.collectSnapshot()
+        DispatchQueue.main.async { result(payload) }
       }
+    case "refreshConnectedClients":
+      queue.async { [service] in
+        let leases = service.refreshConnectedClients()
+        DispatchQueue.main.async { result(leases) }
+      }
+    default:
+      result(FlutterMethodNotImplemented)
     }
   }
 }

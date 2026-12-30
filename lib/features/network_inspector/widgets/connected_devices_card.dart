@@ -45,12 +45,42 @@ class ConnectedDevicesCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 10,
         children: [
-          MacSectionTitle(
-            title: s.connectedDevicesTitle(clients.length),
-            trailing: MonoTag(
-              text: s.dhcpLeaseTag,
-              color: MacDesktopPalette.textMuted,
-            ),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 8,
+                children: [
+                  Text(
+                    s.connectedDevicesTitle(clients.length),
+                    style: const TextStyle(
+                      color: MacDesktopPalette.textSecondary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                  MonoTag(
+                    text: s.dhcpLeaseTag,
+                    color: MacDesktopPalette.textMuted,
+                  ),
+                ],
+              ),
+              MacButton(
+                label: workspace.network.isRefreshingClients
+                    ? s.btnRefreshingDevices
+                    : s.btnRefreshDevices,
+                compact: true,
+                icon: CupertinoIcons.refresh,
+                onPressed: workspace.network.isRefreshingClients
+                    ? null
+                    : () => workspace.network.refreshConnectedClients(),
+              ),
+            ],
           ),
           Container(
             decoration: BoxDecoration(

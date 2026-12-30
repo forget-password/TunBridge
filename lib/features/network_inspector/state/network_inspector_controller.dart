@@ -27,6 +27,9 @@ class NetworkInspectorController extends ChangeNotifier {
 
   HostVpnHealthReport? hostVpnHealth;
   String? _selectedMihomoId;
+  bool _refreshingClients = false;
+
+  bool get isRefreshingClients => _refreshingClients;
 
   final List<TrafficSample> _samples = List<TrafficSample>.filled(
     42,
@@ -123,5 +126,29 @@ class NetworkInspectorController extends ChangeNotifier {
       );
       notifyListeners();
     } catch (_) {}
+  }
+
+  Future<int> refreshConnectedClients() async {
+    if (_refreshingClients) return _connectedClients.length;
+    _refreshingClients = true;
+    notifyListeners();
+    try {
+      final List<HotspotClientLease>? probed =
+          await client.refreshConnectedClients();
+      if (probed != null) {
+        _connectedClients = probed;
+      } else {
+        await pollSnapshot();
+      }
+      logStore.append(
+        subsystem: 'CORE',
+        severity: LogSeverity.info,
+        message: '已主动刷新热点接入设备存活状态，当前在线 ${_connectedClients.length} 台',
+      );
+      return _connectedClients.length;
+    } finally {
+      _refreshingClients = false;
+      notifyListeners();
+    }
   }
 }

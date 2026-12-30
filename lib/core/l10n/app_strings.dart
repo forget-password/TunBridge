@@ -109,7 +109,9 @@ class AppStrings {
   String connectedDevicesTitle(int count) =>
       isEn ? 'Connected Devices ($count)' : '接入设备 ($count)';
   String get dhcpLeaseTag =>
-      t('DHCP 租约监听: /var/db/dhcpd_leases', 'DHCP Leases: /var/db/dhcpd_leases');
+      t('DHCP + ARP 实时存活监听', 'DHCP + ARP Live Liveness');
+  String get btnRefreshDevices => t('刷新', 'Refresh');
+  String get btnRefreshingDevices => t('探测中...', 'Probing...');
   String get colDeviceName => t('设备名称', 'Device');
   String get colAssignedIp => t('分配 IP', 'Assigned IP');
   String get colMacAddress => t('MAC 地址', 'MAC Address');
