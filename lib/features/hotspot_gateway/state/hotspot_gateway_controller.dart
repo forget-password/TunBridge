@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../../../core/l10n/app_strings.dart';
 import '../../../core/logging/diagnostic_log_store.dart';
 import '../../network_inspector/models/network_models.dart';
+import '../../traffic_control/state/traffic_control_controller.dart';
 import '../models/hotspot_models.dart';
 import '../services/hotspot_gateway_client.dart';
 
@@ -53,6 +54,7 @@ class HotspotGatewayController extends ChangeNotifier {
   bool get vpnBridgeActive => _vpnBridgeState != HotspotLifecycleState.stopped;
   bool get directBypassActive => _helperMode == 'direct_bypass';
   bool get lanBridgeActive => _helperMode == 'lan_bridge';
+  String get helperMode => _helperMode;
   bool get helperInstalled => helperStatus?.installed ?? false;
   bool get helperNeedsUpdate => helperStatus?.needsUpdate ?? false;
   bool get isBusyHelperAction => _busyHelperAction;
@@ -80,6 +82,8 @@ class HotspotGatewayController extends ChangeNotifier {
     required String capturedAt,
     required String upstreamInterface,
     required String upstreamGateway,
+    required MihomoInstanceInfo? selectedMihomo,
+    required TrafficControlController traffic,
   }) async {
     try {
       final HotspotRuntimeInfo rt = await client.inspectHotspotRuntime();
@@ -102,6 +106,10 @@ class HotspotGatewayController extends ChangeNotifier {
       final HelperStatusInfo hs = await client.inspectHelperStatus();
       helperStatus = hs;
       _helperMode = hs.mode;
+      traffic.updateLiveMetrics(
+        clientMetrics: hs.clientMetrics,
+        portForwardMetrics: hs.portForwardMetrics,
+      );
       if (hs.running && hs.mode == 'vpn') {
         activeUtunName = hs.utunName;
         activePfRules = hs.activeRules;
@@ -122,12 +130,12 @@ class HotspotGatewayController extends ChangeNotifier {
         }
       } else if (hs.running && hs.mode == 'direct_bypass') {
         _vpnBridgeState = HotspotLifecycleState.stopped;
-        activeUtunName = '';
+        activeUtunName = hs.utunName;
         activePfRules = hs.activeRules;
       } else if (hs.running && hs.mode == 'lan_bridge') {
         _vpnBridgeState = HotspotLifecycleState.stopped;
-        activeUtunName = '';
-        activePfRules = '';
+        activeUtunName = hs.utunName;
+        activePfRules = hs.activeRules;
       } else {
         if (_vpnBridgeState != HotspotLifecycleState.stopped) {
           _vpnBridgeState = HotspotLifecycleState.stopped;
@@ -152,6 +160,8 @@ class HotspotGatewayController extends ChangeNotifier {
         await _enableDirectBypassSilently(
           upstreamIf: upstreamInterface,
           upstreamGw: upstreamGateway,
+          socksPort: selectedMihomo?.mixedPort ?? 0,
+          traffic: traffic,
         );
       } else if (wifiHotspotActive &&
           !vpnBridgeActive &&
@@ -161,7 +171,12 @@ class HotspotGatewayController extends ChangeNotifier {
             !lanBridgeActive &&
             upstreamInterface.isNotEmpty &&
             upstreamInterface != 'en0') {
-          await _enableLanBridgeSilently(upstreamIf: upstreamInterface);
+          await _enableLanBridgeSilently(
+            upstreamIf: upstreamInterface,
+            upstreamGw: upstreamGateway,
+            socksPort: selectedMihomo?.mixedPort ?? 0,
+            traffic: traffic,
+          );
         } else if (directBypassActive) {
           await _stopHelperCompletely();
         }
@@ -170,10 +185,57 @@ class HotspotGatewayController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Hot-reloads the running gateway specification whenever per-device policies,
+  /// port forwards, or custom DNS rules are edited while the hotspot is active.
+  Future<void> reapplyActiveGatewayRules({
+    required String upstreamInterface,
+    required String upstreamGateway,
+    required MihomoInstanceInfo? selectedMihomo,
+    required TrafficControlController traffic,
+  }) async {
+    if (_busyHelperAction ||
+        !helperInstalled ||
+        !wifiHotspotActive ||
+        _helperMode == 'idle') {
+      return;
+    }
+    _busyHelperAction = true;
+    notifyListeners();
+    try {
+      final HelperActionResult res = await client.applyGatewaySpec(
+        <String, Object>{
+          'mode': _helperMode,
+          'bridgeIf': hotspotBridgeInterface,
+          'bridgeSubnet': hotspotSubnet,
+          'upstreamIf': upstreamInterface,
+          'upstreamGw': upstreamGateway,
+          'socksPort': selectedMihomo?.mixedPort ?? 0,
+          'blockIpv6': _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard,
+          'enableLanCollab': true,
+          'clientPolicies': traffic.clientPoliciesWire,
+          'portForwards': traffic.portForwardsWire,
+          'customDnsRules': traffic.customDnsRulesWire,
+        },
+      );
+      if (res.succeeded && res.running == true) {
+        activeUtunName = res.utunName ?? activeUtunName;
+        activePfRules = res.activeRules ?? activePfRules;
+        traffic.updateLiveMetrics(
+          clientMetrics: res.clientMetrics,
+          portForwardMetrics: res.portForwardMetrics,
+        );
+      }
+    } finally {
+      _busyHelperAction = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> handleStartupAutoResume({
     required String upstreamInterface,
     required String upstreamGateway,
     required MihomoInstanceInfo? selectedMihomo,
+    required TrafficControlController traffic,
     required Future<void> Function() onRefreshAll,
   }) async {
     if (_autoResumeHandled || !_autoResumeEnabled) return;
@@ -228,6 +290,7 @@ class HotspotGatewayController extends ChangeNotifier {
         upstreamInterface: upstreamInterface,
         upstreamGateway: upstreamGateway,
         selectedMihomo: selectedMihomo,
+        traffic: traffic,
         onRefreshAll: onRefreshAll,
       );
     }
@@ -347,6 +410,7 @@ class HotspotGatewayController extends ChangeNotifier {
     required String upstreamInterface,
     required String upstreamGateway,
     required MihomoInstanceInfo? selectedMihomo,
+    required TrafficControlController traffic,
     required Future<void> Function() onRefreshAll,
   }) async {
     if (_busyHelperAction) return null;
@@ -369,9 +433,14 @@ class HotspotGatewayController extends ChangeNotifier {
             bridgeSubnet: hotspotSubnet,
             upstreamIf: upstreamInterface,
             upstreamGw: upstreamGateway,
+            socksPort: selectedMihomo?.mixedPort ?? 0,
+            blockIpv6: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard,
+            clientPolicies: traffic.clientPoliciesWire,
+            portForwards: traffic.portForwardsWire,
+            customDnsRules: traffic.customDnsRulesWire,
           );
           _vpnBridgeState = HotspotLifecycleState.stopped;
-          activeUtunName = '';
+          activeUtunName = res.utunName ?? '';
           if (res.succeeded) {
             _helperMode = 'direct_bypass';
             activePfRules = res.activeRules ?? '';
@@ -402,15 +471,21 @@ class HotspotGatewayController extends ChangeNotifier {
             bridgeIf: hotspotBridgeInterface,
             bridgeSubnet: hotspotSubnet,
             upstreamIf: upstreamInterface,
+            upstreamGw: upstreamGateway,
+            socksPort: selectedMihomo?.mixedPort ?? 0,
+            blockIpv6: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard,
+            clientPolicies: traffic.clientPoliciesWire,
+            portForwards: traffic.portForwardsWire,
+            customDnsRules: traffic.customDnsRulesWire,
           );
           _vpnBridgeState = HotspotLifecycleState.stopped;
-          activeUtunName = '';
-          activePfRules = '';
+          activeUtunName = res.utunName ?? '';
+          activePfRules = res.activeRules ?? '';
           _helperMode = res.succeeded ? 'lan_bridge' : 'idle';
           logStore.append(
             subsystem: 'AUDIT',
             severity: LogSeverity.audit,
-            message: '已关闭 VPN 转发并保留热点跨网卡局域网互联桥接（0 PF 改动）',
+            message: '已关闭 VPN 转发并保留热点跨网卡局域网互联桥接与设备策略',
           );
           await onRefreshAll();
           return null;
@@ -474,8 +549,12 @@ class HotspotGatewayController extends ChangeNotifier {
         bridgeIf: hotspotBridgeInterface,
         bridgeSubnet: hotspotSubnet,
         upstreamIf: upstreamInterface,
+        upstreamGw: upstreamGateway,
         socksPort: selectedMihomo.mixedPort,
         blockIpv6: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard,
+        clientPolicies: traffic.clientPoliciesWire,
+        portForwards: traffic.portForwardsWire,
+        customDnsRules: traffic.customDnsRulesWire,
       );
 
       if (res.succeeded && res.running == true) {
@@ -707,13 +786,17 @@ tunnel:
   engine: Go gVisor netstack (embedded single binary)
   device: $dedicatedUtunName ($dedicatedUtunLocalIp <-> $dedicatedUtunPeerIp, MTU 1400)
   upstream_socks5: 127.0.0.1:$port
-  mapdns: $dedicatedUtunPeerIp:53 -> $mapDnsSubnet
+  mapdns: $dedicatedUtunPeerIp:53 -> $mapDnsSubnet (+ Custom Hosts/Block/Upstream DNS)
+  client_shaper: Per-device Blacklist + Split Routing (VPN/Direct) + Token-Bucket Rate Limiter
+  port_forwarding: TCP/UDP Port Mapper + BPF Live Packet Capture (<=10MB safety cap)
   mdns_collab_bridge: loopback-only allowlisted (_lyra-mdns/_miplay/_airplay/_adb)''';
   }
 
   Future<void> _enableDirectBypassSilently({
     required String upstreamIf,
     required String upstreamGw,
+    required int socksPort,
+    required TrafficControlController traffic,
   }) async {
     if (_busyHelperAction) return;
     _busyHelperAction = true;
@@ -723,9 +806,15 @@ tunnel:
         bridgeSubnet: hotspotSubnet,
         upstreamIf: upstreamIf,
         upstreamGw: upstreamGw,
+        socksPort: socksPort,
+        blockIpv6: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard,
+        clientPolicies: traffic.clientPoliciesWire,
+        portForwards: traffic.portForwardsWire,
+        customDnsRules: traffic.customDnsRulesWire,
       );
       if (res.succeeded) {
         _helperMode = 'direct_bypass';
+        activeUtunName = res.utunName ?? '';
         activePfRules = res.activeRules ?? '';
         logStore.append(
           subsystem: 'AUDIT',
@@ -738,7 +827,12 @@ tunnel:
     }
   }
 
-  Future<void> _enableLanBridgeSilently({required String upstreamIf}) async {
+  Future<void> _enableLanBridgeSilently({
+    required String upstreamIf,
+    required String upstreamGw,
+    required int socksPort,
+    required TrafficControlController traffic,
+  }) async {
     if (_busyHelperAction) return;
     _busyHelperAction = true;
     try {
@@ -746,10 +840,17 @@ tunnel:
         bridgeIf: hotspotBridgeInterface,
         bridgeSubnet: hotspotSubnet,
         upstreamIf: upstreamIf,
+        upstreamGw: upstreamGw,
+        socksPort: socksPort,
+        blockIpv6: _ipv6PolicyMode == Ipv6PolicyMode.failClosedGuard,
+        clientPolicies: traffic.clientPoliciesWire,
+        portForwards: traffic.portForwardsWire,
+        customDnsRules: traffic.customDnsRulesWire,
       );
       if (res.succeeded) {
         _helperMode = 'lan_bridge';
-        activePfRules = '';
+        activeUtunName = res.utunName ?? '';
+        activePfRules = res.activeRules ?? '';
         logStore.append(
           subsystem: 'CORE',
           severity: LogSeverity.info,

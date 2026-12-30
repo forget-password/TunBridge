@@ -5,19 +5,25 @@ package orchestrator
 import (
 	"fmt"
 	"net"
+	"os/exec"
+	"strings"
 	"sync"
 
 	"tunbridge-helper/internal/hotspot"
+	"tunbridge-helper/internal/pcapdiag"
 	"tunbridge-helper/internal/pf"
 )
 
-// Orchestrator coordinates the lifecycle of active network capabilities and
-// reconciles their combined memory-only PF sub-anchor rules atomically.
+// Orchestrator coordinates the lifecycle of active network capabilities,
+// memory-only PF sub-anchor rules, and on-demand BPF packet capture.
 type Orchestrator struct {
 	mu          sync.Mutex
 	mode        ForwardingMode
 	activeCaps  []Capability
 	tunnelCap   *UtunTunnelCapability
+	portFwdCap  *PortForwardCapability
+	pcapMgr     *pcapdiag.Manager
+	pcapOwner   net.Conn
 	pfToken     string
 	activeRules string
 	socksPort   int
@@ -25,7 +31,14 @@ type Orchestrator struct {
 }
 
 func New() *Orchestrator {
-	return &Orchestrator{mode: ModeIdle}
+	return &Orchestrator{
+		mode:    ModeIdle,
+		pcapMgr: pcapdiag.NewManager(),
+	}
+}
+
+func (o *Orchestrator) IsPcapCapturing() bool {
+	return o.pcapMgr.IsCapturing()
 }
 
 func (o *Orchestrator) HandleRequest(req RequestMsg, conn net.Conn) StatusPayload {
@@ -43,9 +56,13 @@ func (o *Orchestrator) HandleRequest(req RequestMsg, conn net.Conn) StatusPayloa
 			BridgeIf:        req.BridgeIf,
 			BridgeSubnet:    req.BridgeSubnet,
 			UpstreamIf:      req.UpstreamIf,
+			UpstreamGw:      req.UpstreamGw,
 			SocksPort:       req.SocksPort,
 			BlockIPv6:       req.BlockIPv6,
 			EnableLanCollab: boolOrDefault(req.EnableLanCollab, true),
+			ClientPolicies:  req.ClientPolicies,
+			PortForwards:    req.PortForwards,
+			CustomDNSRules:  req.CustomDNSRules,
 		}, conn)
 	case "start_direct":
 		return o.ApplySpec(DesiredSpec{
@@ -54,7 +71,12 @@ func (o *Orchestrator) HandleRequest(req RequestMsg, conn net.Conn) StatusPayloa
 			BridgeSubnet:    req.BridgeSubnet,
 			UpstreamIf:      req.UpstreamIf,
 			UpstreamGw:      req.UpstreamGw,
+			SocksPort:       req.SocksPort,
+			BlockIPv6:       req.BlockIPv6,
 			EnableLanCollab: boolOrDefault(req.EnableLanCollab, true),
+			ClientPolicies:  req.ClientPolicies,
+			PortForwards:    req.PortForwards,
+			CustomDNSRules:  req.CustomDNSRules,
 		}, conn)
 	case "start_lan_bridge":
 		return o.ApplySpec(DesiredSpec{
@@ -62,10 +84,53 @@ func (o *Orchestrator) HandleRequest(req RequestMsg, conn net.Conn) StatusPayloa
 			BridgeIf:        req.BridgeIf,
 			BridgeSubnet:    req.BridgeSubnet,
 			UpstreamIf:      req.UpstreamIf,
+			UpstreamGw:      req.UpstreamGw,
+			SocksPort:       req.SocksPort,
+			BlockIPv6:       req.BlockIPv6,
 			EnableLanCollab: true,
+			ClientPolicies:  req.ClientPolicies,
+			PortForwards:    req.PortForwards,
+			CustomDNSRules:  req.CustomDNSRules,
 		}, conn)
 	case "stop":
 		return o.Stop()
+	case "pcap_start":
+		cfg := pcapdiag.CaptureConfig{Interface: "bridge100"}
+		if req.PcapConfig != nil {
+			cfg = *req.PcapConfig
+		}
+		st := o.pcapMgr.Start(cfg)
+		o.mu.Lock()
+		if st.Capturing {
+			o.pcapOwner = conn
+		}
+		payload := o.statusLocked(st.OK, st.Message)
+		payload.PcapStatus = &st
+		o.mu.Unlock()
+		return payload
+	case "pcap_stop":
+		st := o.pcapMgr.Stop()
+		o.mu.Lock()
+		o.pcapOwner = nil
+		payload := o.statusLocked(st.OK, st.Message)
+		payload.PcapStatus = &st
+		o.mu.Unlock()
+		return payload
+	case "pcap_clear":
+		st := o.pcapMgr.Clear()
+		o.mu.Lock()
+		o.pcapOwner = nil
+		payload := o.statusLocked(st.OK, st.Message)
+		payload.PcapStatus = &st
+		o.mu.Unlock()
+		return payload
+	case "pcap_status":
+		st := o.pcapMgr.SnapshotStatus()
+		o.mu.Lock()
+		payload := o.statusLocked(st.OK, st.Message)
+		payload.PcapStatus = &st
+		o.mu.Unlock()
+		return payload
 	case "try_enable_hotspot":
 		if err := hotspot.TryEnableExperimental(req.UpstreamIf); err != nil {
 			return o.Status(false, fmt.Sprintf("实验性自动拉起热点失败，将降级打开系统设置: %v", err))
@@ -88,7 +153,7 @@ func (o *Orchestrator) ApplySpec(spec DesiredSpec, conn net.Conn) StatusPayload 
 		o.stopLocked()
 	}
 
-	caps, tunCap := buildCapabilitiesForSpec(spec)
+	caps, tunCap, pfwdCap := buildCapabilitiesForSpec(spec)
 	var started []Capability
 	for _, capUnit := range caps {
 		if err := capUnit.Start(spec); err != nil {
@@ -119,9 +184,19 @@ func (o *Orchestrator) ApplySpec(spec DesiredSpec, conn net.Conn) StatusPayload 
 		}
 	}
 
+	// Flush active states for any newly blacklisted client IP immediately
+	for _, p := range spec.ClientPolicies {
+		if p.Blocked && strings.TrimSpace(p.IP) != "" {
+			ip := strings.TrimSpace(p.IP)
+			_ = exec.Command("/sbin/pfctl", "-k", ip).Run()
+			_ = exec.Command("/sbin/pfctl", "-k", "0.0.0.0/0", "-k", ip).Run()
+		}
+	}
+
 	o.mode = spec.Mode
 	o.activeCaps = started
 	o.tunnelCap = tunCap
+	o.portFwdCap = pfwdCap
 	o.pfToken = token
 	o.activeRules = rules
 	if spec.Mode == ModeVpn {
@@ -148,7 +223,9 @@ func ComposePFRules(spec DesiredSpec, caps []Capability) string {
 }
 
 func (o *Orchestrator) Stop() StatusPayload {
+	o.pcapMgr.Stop()
 	o.mu.Lock()
+	o.pcapOwner = nil
 	o.stopLocked()
 	payload := o.statusLocked(true, "已清空内存态 PF 子锚点并销毁所有活动能力实例")
 	o.mu.Unlock()
@@ -163,12 +240,21 @@ func (o *Orchestrator) Status(ok bool, msg string) StatusPayload {
 
 func (o *Orchestrator) CleanupIfOwner(conn net.Conn) bool {
 	o.mu.Lock()
-	defer o.mu.Unlock()
+	cleaned := false
 	if o.ownerConn != nil && o.ownerConn == conn {
 		o.stopLocked()
-		return true
+		cleaned = true
 	}
-	return false
+	stopPcap := o.pcapOwner != nil && o.pcapOwner == conn
+	if stopPcap {
+		o.pcapOwner = nil
+		cleaned = true
+	}
+	o.mu.Unlock()
+	if stopPcap {
+		o.pcapMgr.Stop()
+	}
+	return cleaned
 }
 
 func (o *Orchestrator) stopLocked() {
@@ -177,6 +263,7 @@ func (o *Orchestrator) stopLocked() {
 	}
 	o.activeCaps = nil
 	o.tunnelCap = nil
+	o.portFwdCap = nil
 
 	if o.pfToken != "" || o.mode != ModeIdle {
 		_ = pf.Flush(o.pfToken)
@@ -200,7 +287,8 @@ func (o *Orchestrator) statusLocked(ok bool, msg string) StatusPayload {
 	for _, c := range o.activeCaps {
 		capNames = append(capNames, c.Name())
 	}
-	return StatusPayload{
+
+	payload := StatusPayload{
 		OK:                 ok,
 		Running:            running,
 		Mode:               string(o.mode),
@@ -212,28 +300,54 @@ func (o *Orchestrator) statusLocked(ok bool, msg string) StatusPayload {
 		SocksPort:          o.socksPort,
 		Message:            msg,
 	}
+	if o.tunnelCap != nil {
+		payload.ClientMetrics = o.tunnelCap.SnapshotClientMetrics()
+	}
+	if o.portFwdCap != nil {
+		payload.PortForwardMetrics = o.portFwdCap.SnapshotMetrics()
+	}
+	return payload
 }
 
-func buildCapabilitiesForSpec(spec DesiredSpec) ([]Capability, *UtunTunnelCapability) {
+func buildCapabilitiesForSpec(spec DesiredSpec) ([]Capability, *UtunTunnelCapability, *PortForwardCapability) {
 	var caps []Capability
 	var tunCap *UtunTunnelCapability
+	var pfwdCap *PortForwardCapability
+
+	selectiveUtun := spec.Mode != ModeVpn && hasAnySelectiveUtunNeed(spec)
 
 	switch spec.Mode {
 	case ModeVpn:
-		tunCap = &UtunTunnelCapability{}
+		tunCap = &UtunTunnelCapability{fullSubnet: true}
 		caps = append(caps, tunCap, &IPv6PolicyCapability{})
 		if spec.EnableLanCollab {
 			caps = append(caps, &LanCollabCapability{required: false})
 		}
 	case ModeDirectBypass:
 		caps = append(caps, &DirectBypassCapability{}, &IPv6PolicyCapability{})
+		if selectiveUtun {
+			tunCap = &UtunTunnelCapability{fullSubnet: false}
+			caps = append(caps, tunCap)
+		}
 		if spec.EnableLanCollab {
 			caps = append(caps, &LanCollabCapability{required: false})
 		}
 	case ModeLanBridge:
 		caps = append(caps, &LanCollabCapability{required: true})
+		if selectiveUtun {
+			tunCap = &UtunTunnelCapability{fullSubnet: false}
+			caps = append(caps, tunCap)
+		}
 	}
-	return caps, tunCap
+
+	if hasActiveClientPolicies(spec.ClientPolicies) {
+		caps = append(caps, &ClientPolicyCapability{selectiveUtun: selectiveUtun})
+	}
+	if hasEnabledPortForwards(spec.PortForwards) {
+		pfwdCap = &PortForwardCapability{}
+		caps = append(caps, pfwdCap)
+	}
+	return caps, tunCap, pfwdCap
 }
 
 func buildSuccessMessage(spec DesiredSpec, tunCap *UtunTunnelCapability) string {
@@ -243,7 +357,7 @@ func buildSuccessMessage(spec DesiredSpec, tunCap *UtunTunnelCapability) string 
 		if tunCap != nil {
 			utun = tunCap.UtunName()
 		}
-		return fmt.Sprintf("已启动专属隧道 %s、内存态 PF 锚点 %s 与跨网卡互联桥接", utun, pf.AnchorName)
+		return fmt.Sprintf("已启动专属隧道 %s、内存态 PF 锚点 %s 与设备流量策略", utun, pf.AnchorName)
 	case ModeDirectBypass:
 		return fmt.Sprintf("已启用热点直连跳过宿主机 VPN 与跨网卡互联桥接 (%s -> %s via %s)", spec.BridgeIf, spec.UpstreamGw, spec.UpstreamIf)
 	case ModeLanBridge:

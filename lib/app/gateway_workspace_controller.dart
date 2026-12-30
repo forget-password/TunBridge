@@ -9,6 +9,8 @@ import '../features/hotspot_gateway/models/hotspot_models.dart';
 import '../features/hotspot_gateway/state/hotspot_gateway_controller.dart';
 import '../features/network_inspector/models/network_models.dart';
 import '../features/network_inspector/state/network_inspector_controller.dart';
+import '../features/packet_capture/state/packet_capture_controller.dart';
+import '../features/traffic_control/state/traffic_control_controller.dart';
 import 'navigation_section.dart';
 
 class GatewayWorkspaceController extends ChangeNotifier {
@@ -19,11 +21,22 @@ class GatewayWorkspaceController extends ChangeNotifier {
     HotspotGatewayController? hotspot,
     AdbWirelessController? adb,
     BaselineAuditController? audit,
+    TrafficControlController? traffic,
+    PacketCaptureController? pcap,
   }) : logs = logStore ?? DiagnosticLogStore() {
     this.network = network ?? NetworkInspectorController(logStore: logs);
     this.hotspot = hotspot ?? HotspotGatewayController(logStore: logs);
     this.adb = adb ?? AdbWirelessController(logStore: logs);
     this.audit = audit ?? BaselineAuditController(logStore: logs);
+    this.traffic = traffic ?? TrafficControlController(logStore: logs);
+    this.pcap = pcap ?? PacketCaptureController(logStore: logs);
+
+    this.traffic.onRulesMutated = () => this.hotspot.reapplyActiveGatewayRules(
+          upstreamInterface: this.network.upstreamInterface,
+          upstreamGateway: this.network.upstreamGateway,
+          selectedMihomo: this.network.selectedMihomo,
+          traffic: this.traffic,
+        );
 
     for (final ChangeNotifier child in <ChangeNotifier>[
       logs,
@@ -31,6 +44,8 @@ class GatewayWorkspaceController extends ChangeNotifier {
       this.hotspot,
       this.adb,
       this.audit,
+      this.traffic,
+      this.pcap,
     ]) {
       child.addListener(_onChildChanged);
     }
@@ -50,6 +65,8 @@ class GatewayWorkspaceController extends ChangeNotifier {
   late final HotspotGatewayController hotspot;
   late final AdbWirelessController adb;
   late final BaselineAuditController audit;
+  late final TrafficControlController traffic;
+  late final PacketCaptureController pcap;
 
   NavigationSection _currentSection = NavigationSection.overview;
   Timer? _pollTimer;
@@ -68,6 +85,7 @@ class GatewayWorkspaceController extends ChangeNotifier {
 
   Future<void> _initialize() async {
     await hotspot.loadPreferences();
+    await traffic.loadSavedRules();
     await refreshAll();
     await audit.loadPersistedSnapshots();
     await network.runHostVpnSelfCheck();
@@ -75,6 +93,7 @@ class GatewayWorkspaceController extends ChangeNotifier {
       upstreamInterface: network.upstreamInterface,
       upstreamGateway: network.upstreamGateway,
       selectedMihomo: network.selectedMihomo,
+      traffic: traffic,
       onRefreshAll: () => refreshAll(),
     );
   }
@@ -106,9 +125,12 @@ class GatewayWorkspaceController extends ChangeNotifier {
         capturedAt: snap.capturedAt,
         upstreamInterface: network.upstreamInterface,
         upstreamGateway: network.upstreamGateway,
+        selectedMihomo: network.selectedMihomo,
+        traffic: traffic,
       );
 
       await adb.refreshStatus(hotspotSubnet: hotspot.hotspotSubnet);
+      await pcap.pollIfCapturingOrHasRecords();
 
       if (hotspot.lifecycleState == HotspotLifecycleState.killSwitchLocked) {
         network.pushTelemetrySample(rx: 0, tx: 0);
@@ -172,6 +194,7 @@ class GatewayWorkspaceController extends ChangeNotifier {
       upstreamInterface: network.upstreamInterface,
       upstreamGateway: network.upstreamGateway,
       selectedMihomo: network.selectedMihomo,
+      traffic: traffic,
       onRefreshAll: () => refreshAll(),
     );
   }
@@ -204,6 +227,8 @@ class GatewayWorkspaceController extends ChangeNotifier {
       hotspot,
       adb,
       audit,
+      traffic,
+      pcap,
     ]) {
       child.removeListener(_onChildChanged);
       child.dispose();

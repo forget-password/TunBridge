@@ -43,6 +43,7 @@
 		33CC220D2044BFA00003C045 /* HotspotManagementService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC210D2044BFA00003C045 /* HotspotManagementService.swift */; };
 		33CC220E2044BFA00003C045 /* SystemSnapshotManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC210E2044BFA00003C045 /* SystemSnapshotManager.swift */; };
 		33CC220F2044BFA00003C045 /* HotspotAndAuditFeatureHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC210F2044BFA00003C045 /* HotspotAndAuditFeatureHandler.swift */; };
+		33CC22102044BFA00003C045 /* TrafficControlAndPcapService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC21102044BFA00003C045 /* TrafficControlAndPcapService.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 /* End PBXBuildFile section */
 
@@ -103,6 +104,7 @@
 		33CC210D2044BFA00003C045 /* HotspotManagementService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotspotManagementService.swift; sourceTree = "<group>"; };
 		33CC210E2044BFA00003C045 /* SystemSnapshotManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemSnapshotManager.swift; sourceTree = "<group>"; };
 		33CC210F2044BFA00003C045 /* HotspotAndAuditFeatureHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotspotAndAuditFeatureHandler.swift; sourceTree = "<group>"; };
+		33CC21102044BFA00003C045 /* TrafficControlAndPcapService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrafficControlAndPcapService.swift; sourceTree = "<group>"; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
 		33CEB47722A0578A004F2AC0 /* Flutter-Generated.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Flutter-Generated.xcconfig"; path = "ephemeral/Flutter-Generated.xcconfig"; sourceTree = "<group>"; };
@@ -212,6 +214,7 @@
 				33CC20042044BFA00003C045 /* Adb */,
 				33CC20052044BFA00003C045 /* Helper */,
 				33CC20062044BFA00003C045 /* Hotspot */,
+				33CC20072044BFA00003C045 /* TrafficControl */,
 			);
 			path = Features;
 			sourceTree = "<group>";
@@ -255,6 +258,14 @@
 				33CC210F2044BFA00003C045 /* HotspotAndAuditFeatureHandler.swift */,
 			);
 			path = Hotspot;
+			sourceTree = "<group>";
+		};
+		33CC20072044BFA00003C045 /* TrafficControl */ = {
+			isa = PBXGroup;
+			children = (
+				33CC21102044BFA00003C045 /* TrafficControlAndPcapService.swift */,
+			);
+			path = TrafficControl;
 			sourceTree = "<group>";
 		};
 		33FAB671232836740065AC1E /* Runner */ = {
@@ -467,6 +478,7 @@
 				33CC220D2044BFA00003C045 /* HotspotManagementService.swift in Sources */,
 				33CC220E2044BFA00003C045 /* SystemSnapshotManager.swift in Sources */,
 				33CC220F2044BFA00003C045 /* HotspotAndAuditFeatureHandler.swift in Sources */,
+				33CC22102044BFA00003C045 /* TrafficControlAndPcapService.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);

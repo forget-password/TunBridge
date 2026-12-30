@@ -17,6 +17,13 @@ void main() {
   bool bridgeUp = true;
   bool adbConnected = false;
   String lastPairedCode = '';
+  Map<String, Object> savedTrafficRules = <String, Object>{
+    'clientPolicies': <Object>[],
+    'portForwards': <Object>[],
+    'customDnsRules': <Object>[],
+  };
+  Map<Object?, Object?>? lastAppliedSpec;
+  bool pcapCapturing = false;
 
   setUp(() {
     helperInstalled = true;
@@ -27,6 +34,13 @@ void main() {
     bridgeUp = true;
     adbConnected = false;
     lastPairedCode = '';
+    savedTrafficRules = <String, Object>{
+      'clientPolicies': <Object>[],
+      'portForwards': <Object>[],
+      'customDnsRules': <Object>[],
+    };
+    lastAppliedSpec = null;
+    pcapCapturing = false;
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(mgmtChannel, (MethodCall call) async {
@@ -224,6 +238,112 @@ void main() {
             'succeeded': true,
             'message': '已重启 ADB 服务',
           };
+        case 'loadTrafficRules':
+          return savedTrafficRules;
+        case 'saveTrafficRules':
+          final Map<Object?, Object?> args =
+              (call.arguments as Map<Object?, Object?>?) ?? <Object?, Object?>{};
+          savedTrafficRules = <String, Object>{
+            'clientPolicies':
+                (args['clientPolicies'] as List<Object?>?) ?? <Object>[],
+            'portForwards':
+                (args['portForwards'] as List<Object?>?) ?? <Object>[],
+            'customDnsRules':
+                (args['customDnsRules'] as List<Object?>?) ?? <Object>[],
+          };
+          return savedTrafficRules;
+        case 'applyGatewaySpec':
+          final Map<Object?, Object?> args =
+              (call.arguments as Map<Object?, Object?>?) ?? <Object?, Object?>{};
+          lastAppliedSpec = args['spec'] as Map<Object?, Object?>?;
+          return <String, Object>{
+            'succeeded': true,
+            'running': true,
+            'mode': (lastAppliedSpec?['mode'] as String?) ?? 'direct_bypass',
+            'killSwitchLocked': false,
+            'utunName': 'utun9',
+            'pfAnchor': 'com.apple/050.tunbridge',
+            'activeRules': '# hot-reloaded spec',
+            'socksPort': 7897,
+            'message': '已热更新内存态策略',
+          };
+        case 'pcapStart':
+          pcapCapturing = true;
+          return <String, Object>{
+            'ok': true,
+            'capturing': true,
+            'interface': 'bridge100',
+            'filterSummary': 'bridge100 • DNS',
+            'capturedPackets': 2,
+            'capturedBytes': 320,
+            'pcapFilePath': '/tmp/tunbridge-capture.pcap',
+            'elapsedSec': 3,
+            'packets': <Map<String, Object>>[
+              <String, Object>{
+                'seq': 1,
+                'timestamp': '13:50:01.120',
+                'protocol': 'DNS',
+                'src': '192.168.2.2:54321',
+                'dst': '10.255.255.2:53',
+                'length': 74,
+                'info': 'DNS Query A api.github.com',
+              },
+            ],
+            'message': '已开始抓包',
+          };
+        case 'pcapStop':
+          pcapCapturing = false;
+          return <String, Object>{
+            'ok': true,
+            'capturing': false,
+            'interface': 'bridge100',
+            'filterSummary': 'bridge100 • DNS',
+            'capturedPackets': 2,
+            'capturedBytes': 320,
+            'pcapFilePath': '/tmp/tunbridge-capture.pcap',
+            'elapsedSec': 5,
+            'packets': <Map<String, Object>>[
+              <String, Object>{
+                'seq': 1,
+                'timestamp': '13:50:01.120',
+                'protocol': 'DNS',
+                'src': '192.168.2.2:54321',
+                'dst': '10.255.255.2:53',
+                'length': 74,
+                'info': 'DNS Query A api.github.com',
+              },
+            ],
+            'message': '抓包已停止',
+          };
+        case 'pcapStatus':
+          return <String, Object>{
+            'ok': true,
+            'capturing': pcapCapturing,
+            'interface': 'bridge100',
+            'filterSummary': 'bridge100 • DNS',
+            'capturedPackets': 2,
+            'capturedBytes': 320,
+            'pcapFilePath': '/tmp/tunbridge-capture.pcap',
+            'elapsedSec': 4,
+            'packets': <Map<String, Object>>[
+              <String, Object>{
+                'seq': 1,
+                'timestamp': '13:50:01.120',
+                'protocol': 'DNS',
+                'src': '192.168.2.2:54321',
+                'dst': '10.255.255.2:53',
+                'length': 74,
+                'info': 'DNS Query A api.github.com',
+              },
+            ],
+            'message': 'ok',
+          };
+        case 'exportPcapFile':
+          return <String, Object>{
+            'succeeded': true,
+            'exportedPath': '/Users/maolin/Downloads/TunBridge-Capture.pcap',
+            'message': '已导出 PCAP',
+          };
         default:
           return true;
       }
@@ -399,5 +519,79 @@ void main() {
     await tester.tap(find.text('中文'));
     await tester.pumpAndSettle();
     expect(find.text('总览'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Traffic Control (device blacklist/rate-limit/split, port mapping, custom DNS) & Packet Capture work end-to-end',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1200, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const TunBridgeApp(enableLiveTicker: false));
+    await tester.pumpAndSettle();
+
+    // Navigate to Traffic Control tab
+    await tester.tap(find.text('设备与流量控制'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('单设备开关（黑名单）、分流与限速 (0)'), findsOneWidget);
+    expect(find.text('端口映射 (0)'), findsOneWidget);
+    expect(find.text('自定义 DNS 规则 (0)'), findsOneWidget);
+
+    // 1. Add a per-device policy (force direct + 2 MB/s rate limit)
+    await tester.tap(find.text('添加设备策略'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('强制直连'));
+    await tester.tap(find.text('2 MB/s'));
+    await tester.tap(find.text('保存生效'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('单设备开关（黑名单）、分流与限速 (1)'), findsOneWidget);
+    expect(find.text('允许联网'), findsOneWidget);
+    expect(find.text('强制直连'), findsOneWidget);
+    expect(lastAppliedSpec, isNotNull);
+
+    // Toggle the device access switch OFF -> Blacklist!
+    final Finder deviceSwitch = find.byType(CupertinoSwitch).first;
+    await tester.tap(deviceSwitch);
+    await tester.pumpAndSettle();
+    expect(find.text('已断网 (黑名单)'), findsOneWidget);
+
+    // 2. Add a Port Forwarding rule (:8080 -> 192.168.2.2:8080)
+    await tester.tap(find.text('新增端口映射'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存生效'));
+    await tester.pumpAndSettle();
+    expect(find.text('端口映射 (1)'), findsOneWidget);
+    expect(find.textContaining('0.0.0.0:8080  ->  192.168.2.2:8080'), findsOneWidget);
+
+    // 3. Add a Custom DNS Block rule (*.ads.example.com)
+    final Finder addDnsBtn = find.text('新增 DNS 规则');
+    await tester.ensureVisible(addDnsBtn);
+    await tester.tap(addDnsBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('拦截域名 (NXDOMAIN)'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText).first, '*.ads.example.com');
+    await tester.tap(find.text('保存生效'));
+    await tester.pumpAndSettle();
+    expect(find.text('自定义 DNS 规则 (1)'), findsOneWidget);
+    expect(find.text('*.ads.example.com'), findsOneWidget);
+
+    // 4. Navigate to Packet Capture tab -> Start Capture -> Verify Dissected DNS Packet -> Stop & Export
+    await tester.tap(find.text('抓包诊断'));
+    await tester.pumpAndSettle();
+    expect(find.text('BPF 实时抓包诊断与 Wireshark 导出'), findsOneWidget);
+
+    await tester.tap(find.text('开始抓包'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('DNS Query A api.github.com'), findsOneWidget);
+
+    await tester.tap(find.text('停止抓包'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导出 .pcap (Wireshark)'));
+    await tester.pumpAndSettle();
   });
 }

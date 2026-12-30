@@ -7,6 +7,7 @@ class MainFlutterWindow: NSWindow {
   private let hotspotService = HotspotManagementService()
   private let helperClient = HelperClientService()
   private let adbService = AdbWirelessService()
+  private let trafficControlService = TrafficControlAndPcapService()
   private let workerQueue = DispatchQueue(
     label: "com.tunbridge.native.worker",
     qos: .userInitiated
@@ -48,6 +49,7 @@ class MainFlutterWindow: NSWindow {
         ),
         HelperFeatureHandler(client: helperClient),
         AdbFeatureHandler(service: adbService),
+        TrafficControlFeatureHandler(service: trafficControlService),
       ]
     )
 

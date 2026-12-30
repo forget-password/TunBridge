@@ -1,3 +1,5 @@
+import '../../traffic_control/models/traffic_control_models.dart';
+
 enum HotspotLifecycleState {
   stopped,
   running,
@@ -145,6 +147,8 @@ class HelperStatusInfo {
     required this.pfAnchor,
     required this.activeRules,
     required this.socksPort,
+    this.clientMetrics = const <String, ClientLiveMetric>{},
+    this.portForwardMetrics = const <PortForwardMetric>[],
     required this.message,
   });
 
@@ -157,6 +161,8 @@ class HelperStatusInfo {
   final String pfAnchor;
   final String activeRules;
   final int socksPort;
+  final Map<String, ClientLiveMetric> clientMetrics;
+  final List<PortForwardMetric> portForwardMetrics;
   final String message;
 
   factory HelperStatusInfo.fromMap(Map<Object?, Object?> raw) {
@@ -170,6 +176,8 @@ class HelperStatusInfo {
       pfAnchor: raw['pfAnchor'] as String,
       activeRules: raw['activeRules'] as String,
       socksPort: raw['socksPort'] as int,
+      clientMetrics: _parseClientMetrics(raw['clientMetrics']),
+      portForwardMetrics: _parsePortForwardMetrics(raw['portForwardMetrics']),
       message: raw['message'] as String,
     );
   }
@@ -187,6 +195,8 @@ class HelperActionResult {
     this.pfAnchor,
     this.activeRules,
     this.socksPort,
+    this.clientMetrics = const <String, ClientLiveMetric>{},
+    this.portForwardMetrics = const <PortForwardMetric>[],
   });
 
   final bool succeeded;
@@ -199,6 +209,8 @@ class HelperActionResult {
   final String? pfAnchor;
   final String? activeRules;
   final int? socksPort;
+  final Map<String, ClientLiveMetric> clientMetrics;
+  final List<PortForwardMetric> portForwardMetrics;
 
   factory HelperActionResult.fromMap(Map<Object?, Object?> raw) {
     return HelperActionResult(
@@ -212,6 +224,33 @@ class HelperActionResult {
       pfAnchor: raw['pfAnchor'] as String?,
       activeRules: raw['activeRules'] as String?,
       socksPort: raw['socksPort'] as int?,
+      clientMetrics: _parseClientMetrics(raw['clientMetrics']),
+      portForwardMetrics: _parsePortForwardMetrics(raw['portForwardMetrics']),
     );
   }
+}
+
+Map<String, ClientLiveMetric> _parseClientMetrics(Object? raw) {
+  if (raw is! Map<Object?, Object?>) {
+    return const <String, ClientLiveMetric>{};
+  }
+  final Map<String, ClientLiveMetric> out = <String, ClientLiveMetric>{};
+  for (final MapEntry<Object?, Object?> e in raw.entries) {
+    final Object? k = e.key;
+    final Object? v = e.value;
+    if (k is String && v is Map<Object?, Object?>) {
+      out[k] = ClientLiveMetric.fromMap(v);
+    }
+  }
+  return out;
+}
+
+List<PortForwardMetric> _parsePortForwardMetrics(Object? raw) {
+  if (raw is! List<Object?>) {
+    return const <PortForwardMetric>[];
+  }
+  return raw
+      .whereType<Map<Object?, Object?>>()
+      .map(PortForwardMetric.fromMap)
+      .toList(growable: false);
 }

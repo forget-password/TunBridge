@@ -13,7 +13,9 @@ class AppStrings {
   String get groupGateway => t('网关', 'Gateway');
   String get groupSystem => t('系统', 'System');
   String get navOverview => t('总览', 'Overview');
+  String get navTrafficControl => t('设备与流量控制', 'Traffic Control');
   String get navProxyAndNetwork => t('代理与网络', 'Proxy & Network');
+  String get navPacketCapture => t('抓包诊断', 'Packet Capture');
   String get navRulesAndEngine => t('规则与引擎', 'Rules & Engine');
   String get navSnapshotsAndLogs => t('快照与日志', 'Snapshots & Logs');
 
@@ -112,8 +114,102 @@ class AppStrings {
   String get colAssignedIp => t('分配 IP', 'Assigned IP');
   String get colMacAddress => t('MAC 地址', 'MAC Address');
   String get colActiveSessions => t('活跃会话', 'Sessions');
-  String get colStatus => t('状态', 'Status');
+  String get colStatus => t('状态 / 策略', 'Status / Policy');
+  String get colAccessSwitch => t('联网开关', 'Internet');
   String get noDevicesHint => t('当前暂无热点客户端接入', 'No hotspot clients connected');
+
+  // Traffic Control (Per-Device Switch/Blacklist, Rate Limit, Split Routing, Port Mapping, Custom DNS)
+  String devicePoliciesTitle(int count) => isEn
+      ? 'Per-Device Switch, Split Routing & Rate Limit ($count)'
+      : '单设备开关（黑名单）、分流与限速 ($count)';
+  String get btnAddDevicePolicy => t('添加设备策略', 'Add Device Policy');
+  String get btnPolicyEdit => t('策略', 'Policy');
+  String get btnDelete => t('删除', 'Delete');
+  String get btnSave => t('保存生效', 'Save & Apply');
+  String get deviceAllowed => t('允许联网', 'Allowed');
+  String get deviceBlocked => t('已断网 (黑名单)', 'Blocked (Blacklist)');
+  String get routeFollow => t('跟随全局', 'Follow Global');
+  String get routeForceVpn => t('强制走 VPN', 'Force VPN');
+  String get routeForceDirect => t('强制直连', 'Force Direct');
+  String get rateUnlimited => t('不限速', 'Unlimited');
+  String get devicePolicyDialogTitle =>
+      t('单设备访问开关、分流与限速配置', 'Device Access, Split Routing & Rate Limit');
+  String get fieldDeviceName => t('设备备注名称', 'Device Remark');
+  String get fieldDeviceIp => t('热点客户端 IPv4', 'Client IPv4');
+  String get fieldAccessSwitch =>
+      t('允许该设备联网（关闭即移入黑名单断网，不断开 Wi-Fi）', 'Allow Internet Access (Off = Blacklist)');
+  String get fieldRoutingMode => t('分流策略', 'Split Routing Mode');
+  String get fieldRxLimit => t('下行限速 (KB/s, 0=不限)', 'Download Limit (KB/s, 0=Unlimited)');
+  String get fieldTxLimit => t('上行限速 (KB/s, 0=不限)', 'Upload Limit (KB/s, 0=Unlimited)');
+  String get devicePolicyEmptyHint => t(
+        '接入热点的设备会自动出现在此处；也可预先添加指定 IP 的黑名单断网、强制直连/走 VPN 分流或上下行限速策略。',
+        'Connected hotspot devices appear here automatically, or add rules by IP in advance.',
+      );
+
+  // Port Forwarding
+  String portForwardsTitle(int count) =>
+      isEn ? 'Port Forwarding ($count)' : '端口映射 ($count)';
+  String get portForwardsTag =>
+      t('宿主机端口 -> 热点设备内网服务', 'Host Port -> Hotspot Client');
+  String get btnAddPortForward => t('新增端口映射', 'Add Port Mapping');
+  String get portForwardEmptyHint => t(
+        '将 Mac 本机或办公局域网端口（如 :8080）映射到热点手机/开发板服务（如 192.168.2.2:8080），自动放行 PF 并绕过宿主机 TUN 干扰。',
+        'Map Mac/LAN ports (e.g. :8080) to hotspot device services (e.g. 192.168.2.2:8080).',
+      );
+  String get portForwardDialogTitle => t('新增端口映射规则', 'Add Port Forwarding Rule');
+  String get fieldRuleName => t('规则名称', 'Rule Name');
+  String get fieldProtocol => t('协议类型', 'Protocol');
+  String get fieldListenPort => t('本机监听端口', 'Listen Port');
+  String get fieldTargetIp => t('目标设备 IP', 'Target Client IP');
+  String get fieldTargetPort => t('目标设备端口', 'Target Port');
+  String get pfwdListening => t('监听转发中', 'Listening');
+  String get pfwdStandby => t('待热点启用', 'Standby');
+
+  // Custom DNS Rules
+  String customDnsTitle(int count) =>
+      isEn ? 'Custom DNS Rules ($count)' : '自定义 DNS 规则 ($count)';
+  String get customDnsTag =>
+      t('支持精确域名与 *.通配符后缀', 'Exact & *.wildcard suffix matching');
+  String get btnAddDnsRule => t('新增 DNS 规则', 'Add DNS Rule');
+  String get customDnsEmptyHint => t(
+        '支持静态 Hosts 映射（如 api.local -> 192.168.99.50）、广告/追踪域名拦截（NXDOMAIN）以及内网域名指定上游 DNS 解析。',
+        'Configure static Hosts mappings, NXDOMAIN domain blocking, or custom upstream DNS servers.',
+      );
+  String get dnsDialogTitle => t('新增自定义 DNS 规则', 'Add Custom DNS Rule');
+  String get dnsTypeHosts => t('Hosts 静态 IP', 'Static Hosts IP');
+  String get dnsTypeBlock => t('拦截域名 (NXDOMAIN)', 'Block (NXDOMAIN)');
+  String get dnsTypeUpstream => t('指定上游 DNS', 'Custom Upstream DNS');
+  String get fieldDomainPattern =>
+      t('域名匹配 (如 api.dev.local 或 *.corp.cn)', 'Domain (e.g. api.local or *.corp.cn)');
+  String get fieldDnsTargetIp => t('返回 IPv4 地址', 'Target IPv4 Address');
+  String get fieldDnsUpstreamServer =>
+      t('上游 DNS 服务器 (如 192.168.99.1 或 223.5.5.5:53)', 'DNS Server (e.g. 223.5.5.5:53)');
+
+  // Packet Capture Diagnostics
+  String get pcapControlTitle =>
+      t('BPF 实时抓包诊断与 Wireshark 导出', 'BPF Live Packet Capture & PCAP Export');
+  String get pcapSafetyTag =>
+      t('安全保护: 10 MB / 300s 自动封顶，零磁盘膨胀', 'Safety Cap: 10 MB / 300s Auto-Stop');
+  String get btnStartCapture => t('开始抓包', 'Start Capture');
+  String get btnStopCapture => t('停止抓包', 'Stop Capture');
+  String get btnClearCapture => t('清空记录', 'Clear');
+  String get btnExportPcap => t('导出 .pcap (Wireshark)', 'Export .pcap');
+  String get fieldCaptureIface => t('抓包接口', 'Interface');
+  String get fieldFilterProto => t('协议过滤', 'Protocol');
+  String get fieldFilterIp => t('设备 IP 过滤 (可选)', 'Client IP (Optional)');
+  String get fieldFilterPort => t('端口过滤 (可选)', 'Port (Optional)');
+  String pcapPacketsTitle(int total, int shown) => isEn
+      ? 'Captured Packets ($total total, showing latest $shown)'
+      : '捕获报文流 (共 $total 包，实时展示最新 $shown 条)';
+  String get pcapEmptyHint => t(
+        '选择热点网桥 (bridge100) 或专属隧道接口后点击「开始抓包」，即可实时诊断 DNS 解析、TCP 握手、KCP/UDP 互联流量，并一键导出标准 .pcap 文件用 Wireshark 打开。',
+        'Select bridge100 or utun interface and click "Start Capture" to inspect live DNS/TCP/UDP packets and export standard .pcap files for Wireshark.',
+      );
+  String get colPcapTime => t('时间', 'Time');
+  String get colPcapProto => t('协议', 'Proto');
+  String get colPcapEndpoints => t('源地址 -> 目标地址', 'Source -> Destination');
+  String get colPcapLen => t('长度', 'Len');
+  String get colPcapInfo => t('报文解析摘要', 'Dissected Summary');
 
   // ADB Wireless Debugging
   String adbSectionTitle(int count) =>

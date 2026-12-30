@@ -64,7 +64,7 @@ func Serve(socketPath string, orch *orchestrator.Orchestrator) error {
 				case <-timer.C:
 					connCountMu.Lock()
 					st := orch.Status(true, "")
-					idle := openConns == 0 && !st.Running && st.Mode == string(orchestrator.ModeIdle)
+					idle := openConns == 0 && !st.Running && st.Mode == string(orchestrator.ModeIdle) && !orch.IsPcapCapturing()
 					connCountMu.Unlock()
 					if idle {
 						orch.Stop()
@@ -110,7 +110,7 @@ func handleConnection(
 		connCountMu.Lock()
 		*openConns--
 		st := orch.Status(true, "")
-		shouldExit := onDemand && *openConns == 0 && (wasOwner || !st.Running)
+		shouldExit := onDemand && *openConns == 0 && (wasOwner || (!st.Running && !orch.IsPcapCapturing()))
 		connCountMu.Unlock()
 
 		if shouldExit {
@@ -122,6 +122,7 @@ func handleConnection(
 	}()
 
 	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 64*1024), 512*1024)
 	enc := json.NewEncoder(conn)
 	for scanner.Scan() {
 		var req orchestrator.RequestMsg

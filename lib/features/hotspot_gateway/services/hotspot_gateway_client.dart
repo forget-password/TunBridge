@@ -89,12 +89,33 @@ class HotspotGatewayClient {
     return HelperActionResult.fromMap(raw);
   }
 
+  Future<HelperActionResult> applyGatewaySpec(
+    Map<String, Object> spec,
+  ) async {
+    final Object? raw = await TunBridgeChannels.management
+        .invokeMethod<Object?>(
+          'applyGatewaySpec',
+          <String, Object>{'spec': spec},
+        );
+    if (raw is! Map<Object?, Object?>) {
+      return const HelperActionResult(
+        succeeded: false,
+        message: 'applyGatewaySpec unsupported',
+      );
+    }
+    return HelperActionResult.fromMap(raw);
+  }
+
   Future<HelperActionResult> startVpnBridge({
     required String bridgeIf,
     required String bridgeSubnet,
     required String upstreamIf,
+    String upstreamGw = '',
     required int socksPort,
     required bool blockIpv6,
+    List<Map<String, Object>> clientPolicies = const <Map<String, Object>>[],
+    List<Map<String, Object>> portForwards = const <Map<String, Object>>[],
+    List<Map<String, Object>> customDnsRules = const <Map<String, Object>>[],
   }) async {
     final Map<Object?, Object?> raw = TunBridgeChannels.requirePayload(
       await TunBridgeChannels.management.invokeMethod<Map<Object?, Object?>>(
@@ -103,8 +124,12 @@ class HotspotGatewayClient {
           'bridgeIf': bridgeIf,
           'bridgeSubnet': bridgeSubnet,
           'upstreamIf': upstreamIf,
+          'upstreamGw': upstreamGw,
           'socksPort': socksPort,
           'blockIpv6': blockIpv6,
+          'clientPolicies': clientPolicies,
+          'portForwards': portForwards,
+          'customDnsRules': customDnsRules,
         },
       ),
       'startVpnBridge',
@@ -117,6 +142,11 @@ class HotspotGatewayClient {
     required String bridgeSubnet,
     required String upstreamIf,
     required String upstreamGw,
+    int socksPort = 0,
+    bool blockIpv6 = true,
+    List<Map<String, Object>> clientPolicies = const <Map<String, Object>>[],
+    List<Map<String, Object>> portForwards = const <Map<String, Object>>[],
+    List<Map<String, Object>> customDnsRules = const <Map<String, Object>>[],
   }) async {
     final Map<Object?, Object?> raw = TunBridgeChannels.requirePayload(
       await TunBridgeChannels.management.invokeMethod<Map<Object?, Object?>>(
@@ -126,6 +156,11 @@ class HotspotGatewayClient {
           'bridgeSubnet': bridgeSubnet,
           'upstreamIf': upstreamIf,
           'upstreamGw': upstreamGw,
+          'socksPort': socksPort,
+          'blockIpv6': blockIpv6,
+          'clientPolicies': clientPolicies,
+          'portForwards': portForwards,
+          'customDnsRules': customDnsRules,
         },
       ),
       'startDirectBypass',
@@ -137,6 +172,12 @@ class HotspotGatewayClient {
     required String bridgeIf,
     required String bridgeSubnet,
     required String upstreamIf,
+    String upstreamGw = '',
+    int socksPort = 0,
+    bool blockIpv6 = true,
+    List<Map<String, Object>> clientPolicies = const <Map<String, Object>>[],
+    List<Map<String, Object>> portForwards = const <Map<String, Object>>[],
+    List<Map<String, Object>> customDnsRules = const <Map<String, Object>>[],
   }) async {
     final Map<Object?, Object?> raw = TunBridgeChannels.requirePayload(
       await TunBridgeChannels.management.invokeMethod<Map<Object?, Object?>>(
@@ -145,6 +186,12 @@ class HotspotGatewayClient {
           'bridgeIf': bridgeIf,
           'bridgeSubnet': bridgeSubnet,
           'upstreamIf': upstreamIf,
+          'upstreamGw': upstreamGw,
+          'socksPort': socksPort,
+          'blockIpv6': blockIpv6,
+          'clientPolicies': clientPolicies,
+          'portForwards': portForwards,
+          'customDnsRules': customDnsRules,
         },
       ),
       'startLanBridge',

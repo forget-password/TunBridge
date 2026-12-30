@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,8 +37,12 @@ const (
 )
 
 type EngineConfig struct {
-	SocksPort int
-	BlockIPv6 bool
+	SocksPort      int
+	BlockIPv6      bool
+	DefaultUseVPN  bool
+	UpstreamIf     string
+	CustomDNSRules []dnsmap.CustomRule
+	ClientPolicies []ClientPolicy
 }
 
 type Engine struct {
@@ -46,13 +51,17 @@ type Engine struct {
 	stack    *stack.Stack
 	linkEP   *channel.Endpoint
 	dns      *dnsmap.Mapper
+	policies *ClientPolicyTable
 	locked   atomic.Bool
+	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	stopOnce sync.Once
 }
 
 func StartEngine(cfg EngineConfig) (*Engine, error) {
+	// Default backwards-compatible behavior: if SocksPort > 0 and neither DefaultUseVPN
+	// nor per-client policies were explicitly disabled, honour cfg.DefaultUseVPN.
 	utun, err := OpenUtun()
 	if err != nil {
 		return nil, err
@@ -92,21 +101,30 @@ func StartEngine(cfg EngineConfig) (*Engine, error) {
 		{Destination: header.IPv6EmptySubnet, NIC: nicID},
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	eng := &Engine{
-		cfg:    cfg,
-		utun:   utun,
-		stack:  s,
-		linkEP: linkEP,
-		dns:    dnsmap.NewMapper(),
-		cancel: cancel,
+	mapper := dnsmap.NewMapper()
+	mapper.SetRules(cfg.CustomDNSRules)
+	if cfg.UpstreamIf != "" {
+		upIf := cfg.UpstreamIf
+		mapper.SetUpstreamForwarder(func(serverAddr string, query []byte) ([]byte, error) {
+			return QueryDNSOverInterface(upIf, serverAddr, query)
+		})
 	}
 
-	// TCP forwarder: routes hotspot TCP traffic into 127.0.0.1:SocksPort
+	ctx, cancel := context.WithCancel(context.Background())
+	eng := &Engine{
+		cfg:      cfg,
+		utun:     utun,
+		stack:    s,
+		linkEP:   linkEP,
+		dns:      mapper,
+		policies: NewClientPolicyTable(cfg.ClientPolicies),
+		ctx:      ctx,
+		cancel:   cancel,
+	}
+
 	tcpFwd := tcp.NewForwarder(s, 0, maxInFlight, eng.handleTCPRequest)
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpFwd.HandlePacket)
 
-	// UDP forwarder: answers DNS via mapdns and relays other UDP via SOCKS5
 	udpFwd := udp.NewForwarder(s, eng.handleUDPRequest)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpFwd.HandlePacket)
 
@@ -124,6 +142,10 @@ func (e *Engine) UtunName() string {
 
 func (e *Engine) IsKillSwitchLocked() bool {
 	return e.locked.Load()
+}
+
+func (e *Engine) SnapshotClientMetrics() map[string]ClientMetric {
+	return e.policies.SnapshotMetrics()
 }
 
 func (e *Engine) Close() {
@@ -201,6 +223,11 @@ func (e *Engine) healthWatchLoop(ctx context.Context) {
 		_ = recover()
 		e.wg.Done()
 	}()
+	if e.cfg.SocksPort <= 0 {
+		e.locked.Store(false)
+		<-ctx.Done()
+		return
+	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
@@ -222,15 +249,20 @@ func (e *Engine) healthWatchLoop(ctx context.Context) {
 
 func (e *Engine) handleTCPRequest(r *tcp.ForwarderRequest) {
 	id := r.ID()
-	dstIP := id.Local.Addr()
+	dstIP := id.Local.Addr().Unmap()
+	clientIP := id.Remote.Addr().Unmap()
 	if !dstIP.IsValid() {
 		r.Complete(true)
 		return
 	}
 	dstPort := id.Local.Port()
 
-	// Kill-switch active: immediately reject hotspot TCP connections (no leak)
-	if e.locked.Load() && dstPort != 53 {
+	useVPN, blocked := e.policies.EffectiveUseVPN(clientIP, e.cfg.DefaultUseVPN)
+	if blocked {
+		r.Complete(true)
+		return
+	}
+	if useVPN && (e.cfg.SocksPort <= 0 || e.locked.Load()) && dstPort != 53 {
 		r.Complete(true)
 		return
 	}
@@ -250,14 +282,27 @@ func (e *Engine) handleTCPRequest(r *tcp.ForwarderRequest) {
 			_ = clientConn.Close()
 		}()
 
-		// Handle DNS-over-TCP locally via mapdns
 		if dstPort == 53 && dstIP.String() == utunPeerIP {
-			e.handleDNSOverTCP(clientConn)
+			e.handleDNSOverTCP(clientConn, useVPN)
 			return
 		}
 
-		domain, _ := e.dns.LookupDomain(dstIP)
-		upstreamConn, err := DialSocks5TCP(e.cfg.SocksPort, domain, dstIP, dstPort)
+		st := e.policies.getOrCreate(clientIP)
+		st.activeSessions.Add(1)
+		defer st.activeSessions.Add(-1)
+
+		var (
+			upstreamConn net.Conn
+			err          error
+		)
+		// If destination is a static private/LAN IP returned by a Custom DNS Hosts rule,
+		// or client is configured for Direct routing, dial directly over physical upstreamIf.
+		if !useVPN || (e.dns.IsStaticHostsIP(dstIP) && dstIP.IsPrivate()) {
+			upstreamConn, err = DialDirectTCP(e.ctx, e.cfg.UpstreamIf, dstIP, dstPort)
+		} else {
+			domain, _ := e.dns.LookupDomain(dstIP)
+			upstreamConn, err = DialSocks5TCP(e.cfg.SocksPort, domain, dstIP, dstPort)
+		}
 		if err != nil {
 			return
 		}
@@ -267,17 +312,21 @@ func (e *Engine) handleTCPRequest(r *tcp.ForwarderRequest) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			_, _ = io.Copy(upstreamConn, clientConn)
+			// Client upload (clientConn -> upstreamConn) shaped by txBucket
+			copyWithShaping(e.ctx, upstreamConn, clientConn, st.txBucket, &st.txBytes)
+			_ = upstreamConn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 		}()
 		go func() {
 			defer wg.Done()
-			_, _ = io.Copy(clientConn, upstreamConn)
+			// Client download (upstreamConn -> clientConn) shaped by rxBucket
+			copyWithShaping(e.ctx, clientConn, upstreamConn, st.rxBucket, &st.rxBytes)
+			_ = clientConn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 		}()
 		wg.Wait()
 	}()
 }
 
-func (e *Engine) handleDNSOverTCP(conn *gonet.TCPConn) {
+func (e *Engine) handleDNSOverTCP(conn *gonet.TCPConn, useFakeIP bool) {
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
@@ -291,7 +340,7 @@ func (e *Engine) handleDNSOverTCP(conn *gonet.TCPConn) {
 	if _, err := io.ReadFull(conn, req); err != nil {
 		return
 	}
-	resp, err := e.dns.HandleQuery(req, e.cfg.BlockIPv6)
+	resp, err := e.dns.HandleClientQuery(req, e.cfg.BlockIPv6, useFakeIP)
 	if err != nil {
 		return
 	}
@@ -303,13 +352,18 @@ func (e *Engine) handleDNSOverTCP(conn *gonet.TCPConn) {
 
 func (e *Engine) handleUDPRequest(r *udp.ForwarderRequest) bool {
 	id := r.ID()
-	dstIP := id.Local.Addr()
+	dstIP := id.Local.Addr().Unmap()
+	clientIP := id.Remote.Addr().Unmap()
 	if !dstIP.IsValid() {
 		return false
 	}
 	dstPort := id.Local.Port()
 
-	if e.locked.Load() && dstPort != 53 {
+	useVPN, blocked := e.policies.EffectiveUseVPN(clientIP, e.cfg.DefaultUseVPN)
+	if blocked {
+		return true
+	}
+	if useVPN && (e.cfg.SocksPort <= 0 || e.locked.Load()) && dstPort != 53 {
 		return true
 	}
 
@@ -334,16 +388,35 @@ func (e *Engine) handleUDPRequest(r *udp.ForwarderRequest) bool {
 		payload := buf[:n]
 
 		if dstPort == 53 {
-			resp, err := e.dns.HandleQuery(payload, e.cfg.BlockIPv6)
+			resp, err := e.dns.HandleClientQuery(payload, e.cfg.BlockIPv6, useVPN)
 			if err == nil {
 				_, _ = conn.Write(resp)
 			}
 			return
 		}
 
-		domain, _ := e.dns.LookupDomain(dstIP)
-		resp, err := RelaySocks5UDP(e.cfg.SocksPort, domain, dstIP, dstPort, payload)
+		st := e.policies.getOrCreate(clientIP)
+		if st.txBucket != nil {
+			if err := st.txBucket.WaitN(e.ctx, len(payload)); err != nil {
+				return
+			}
+		}
+		st.txBytes.Add(uint64(len(payload)))
+
+		var resp []byte
+		if !useVPN || (e.dns.IsStaticHostsIP(dstIP) && dstIP.IsPrivate()) {
+			resp, err = RelayDirectUDP(e.cfg.UpstreamIf, dstIP, dstPort, payload)
+		} else {
+			domain, _ := e.dns.LookupDomain(dstIP)
+			resp, err = RelaySocks5UDP(e.cfg.SocksPort, domain, dstIP, dstPort, payload)
+		}
 		if err == nil && len(resp) > 0 {
+			if st.rxBucket != nil {
+				if err := st.rxBucket.WaitN(e.ctx, len(resp)); err != nil {
+					return
+				}
+			}
+			st.rxBytes.Add(uint64(len(resp)))
 			_, _ = conn.Write(resp)
 		}
 	}()

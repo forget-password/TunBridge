@@ -12,22 +12,63 @@ const (
 	poolSize = 4096
 )
 
-// Mapper maps queried domain names to synthetic 198.19.x.y Fake-IPs so
-// downstream TCP/UDP connections can recover the original hostname and send it
-// via SOCKS5 domain addressing (ATYP=0x03), preventing local DNS leaks.
+// Mapper maps queried domain names to synthetic 198.19.x.y Fake-IPs for VPN-routed
+// clients while evaluating custom DNS rules (hosts, NXDOMAIN block, custom upstream DNS)
+// and forwarding real DNS queries for direct-routed clients.
 type Mapper struct {
-	mu       sync.RWMutex
-	nextSlot uint16
-	ipToHost map[netip.Addr]string
-	hostToIP map[string]netip.Addr
-	ring     [poolSize]netip.Addr
+	mu        sync.RWMutex
+	nextSlot  uint16
+	ipToHost  map[netip.Addr]string
+	hostToIP  map[string]netip.Addr
+	ring      [poolSize]netip.Addr
+	rules     []CustomRule
+	staticIPs map[netip.Addr]bool
+	forwarder UpstreamForwarder
 }
 
 func NewMapper() *Mapper {
 	return &Mapper{
-		ipToHost: make(map[netip.Addr]string, 256),
-		hostToIP: make(map[string]netip.Addr, 256),
+		ipToHost:  make(map[netip.Addr]string, 256),
+		hostToIP:  make(map[string]netip.Addr, 256),
+		staticIPs: make(map[netip.Addr]bool),
+		forwarder: DefaultUDPForwarder,
 	}
+}
+
+func (m *Mapper) SetRules(rules []CustomRule) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	filtered := make([]CustomRule, 0, len(rules))
+	staticMap := make(map[netip.Addr]bool)
+	for _, r := range rules {
+		if !r.Enabled || strings.TrimSpace(r.Domain) == "" {
+			continue
+		}
+		filtered = append(filtered, r)
+		if r.Type == RuleTypeHosts {
+			if addr, err := netip.ParseAddr(strings.TrimSpace(r.Target)); err == nil && addr.Is4() {
+				staticMap[addr] = true
+			}
+		}
+	}
+	m.rules = filtered
+	m.staticIPs = staticMap
+}
+
+func (m *Mapper) SetUpstreamForwarder(fwd UpstreamForwarder) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if fwd == nil {
+		m.forwarder = DefaultUDPForwarder
+		return
+	}
+	m.forwarder = fwd
+}
+
+func (m *Mapper) IsStaticHostsIP(ip netip.Addr) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.staticIPs[ip]
 }
 
 func (m *Mapper) Allocate(domain string) netip.Addr {
@@ -66,9 +107,15 @@ func slotToAddr(slot uint16) netip.Addr {
 	return netip.AddrFrom4([4]byte{198, 19, hi, lo})
 }
 
-// HandleQuery answers a standard RFC 1035 DNS query packet with a synthetic A
-// record from 198.19.0.0/16 (or empty NODATA for AAAA when blockIPv6 is true).
+// HandleQuery preserves the default Fake-IP VPN responder signature.
 func (m *Mapper) HandleQuery(req []byte, blockIPv6 bool) ([]byte, error) {
+	return m.HandleClientQuery(req, blockIPv6, true)
+}
+
+// HandleClientQuery evaluates custom DNS rules first, then either synthesizes
+// a 198.19.x.y Fake-IP (when useFakeIP is true) or resolves via real upstream DNS
+// (when useFakeIP is false for direct-routed hotspot devices).
+func (m *Mapper) HandleClientQuery(req []byte, blockIPv6 bool, useFakeIP bool) ([]byte, error) {
 	if len(req) < 12 {
 		return nil, errors.New("dns packet too short")
 	}
@@ -88,42 +135,50 @@ func (m *Mapper) HandleQuery(req []byte, blockIPv6 bool) ([]byte, error) {
 	qClass := binary.BigEndian.Uint16(req[offset+2 : offset+4])
 	questionEnd := offset + 4
 
-	resp := make([]byte, 0, questionEnd+16)
-	// Header (12 bytes)
-	resp = append(resp, req[0], req[1]) // Transaction ID
-	// Flags: QR=1, RD copied, RA=1, RCODE=0
-	flags := uint16(0x8180)
-	if req[2]&0x01 == 0 {
-		flags &^= 0x0100
-	}
-	resp = binary.BigEndian.AppendUint16(resp, flags)
-	resp = binary.BigEndian.AppendUint16(resp, 1) // QDCOUNT=1
+	m.mu.RLock()
+	rulesSnapshot := m.rules
+	fwd := m.forwarder
+	m.mu.RUnlock()
 
-	// Only synthesize A record for IN class A queries (qType=1, qClass=1)
+	if name != "" {
+		for _, rule := range rulesSnapshot {
+			if !matchDomainPattern(name, rule.Domain) {
+				continue
+			}
+			switch rule.Type {
+			case RuleTypeBlock:
+				return buildNXDomainResponse(req, questionEnd), nil
+			case RuleTypeHosts:
+				addr, parseErr := netip.ParseAddr(strings.TrimSpace(rule.Target))
+				if parseErr == nil && addr.Is4() {
+					if qType == 1 && qClass == 1 {
+						return buildARecordResponse(req, questionEnd, addr, 60), nil
+					}
+					return buildNoDataResponse(req, questionEnd), nil
+				}
+			case RuleTypeUpstream:
+				if qType == 28 && blockIPv6 {
+					return buildNoDataResponse(req, questionEnd), nil
+				}
+				return forwardDirectQuery(fwd, rule.Target, req)
+			}
+		}
+	}
+
+	if !useFakeIP {
+		if qType == 28 && blockIPv6 {
+			return buildNoDataResponse(req, questionEnd), nil
+		}
+		return forwardDirectQuery(fwd, "", req)
+	}
+
 	if qType == 1 && qClass == 1 && name != "" {
 		ip := m.Allocate(name)
-		ip4 := ip.As4()
-		resp = binary.BigEndian.AppendUint16(resp, 1) // ANCOUNT=1
-		resp = binary.BigEndian.AppendUint16(resp, 0) // NSCOUNT=0
-		resp = binary.BigEndian.AppendUint16(resp, 0) // ARCOUNT=0
-		resp = append(resp, req[12:questionEnd]...)
-		// Answer: pointer to offset 12 (0xC00C), Type A, Class IN, TTL 60s, RDLEN 4
-		resp = append(resp, 0xC0, 0x0C)
-		resp = binary.BigEndian.AppendUint16(resp, 1)
-		resp = binary.BigEndian.AppendUint16(resp, 1)
-		resp = binary.BigEndian.AppendUint32(resp, 60)
-		resp = binary.BigEndian.AppendUint16(resp, 4)
-		resp = append(resp, ip4[:]...)
-		return resp, nil
+		return buildARecordResponse(req, questionEnd, ip, 60), nil
 	}
 
-	// For AAAA (28) when blockIPv6 is enabled, or unsupported types, return NODATA
-	resp = binary.BigEndian.AppendUint16(resp, 0) // ANCOUNT=0
-	resp = binary.BigEndian.AppendUint16(resp, 0) // NSCOUNT=0
-	resp = binary.BigEndian.AppendUint16(resp, 0) // ARCOUNT=0
-	resp = append(resp, req[12:questionEnd]...)
 	_ = blockIPv6
-	return resp, nil
+	return buildNoDataResponse(req, questionEnd), nil
 }
 
 func parseQName(msg []byte, offset int) (string, int, error) {

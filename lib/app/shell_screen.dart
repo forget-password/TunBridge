@@ -6,6 +6,8 @@ import '../features/baseline_audit/widgets/snapshots_logs_view.dart';
 import '../features/hotspot_gateway/models/hotspot_models.dart';
 import '../features/hotspot_gateway/widgets/pf_tunnel_view.dart';
 import '../features/network_inspector/widgets/diagnostics_view.dart';
+import '../features/packet_capture/widgets/packet_capture_view.dart';
+import '../features/traffic_control/widgets/traffic_control_view.dart';
 import 'gateway_workspace_controller.dart';
 import 'navigation_section.dart';
 import 'overview_dashboard_view.dart';
@@ -152,6 +154,14 @@ class TunBridgeShellScreen extends StatelessWidget {
                         workspace.selectSection(NavigationSection.overview),
                   ),
                   _SidebarItem(
+                    icon: CupertinoIcons.person_2_square_stack,
+                    label: s.navTrafficControl,
+                    selected: workspace.currentSection ==
+                        NavigationSection.trafficControl,
+                    onTap: () => workspace
+                        .selectSection(NavigationSection.trafficControl),
+                  ),
+                  _SidebarItem(
                     icon: CupertinoIcons.arrow_branch,
                     label: s.navProxyAndNetwork,
                     selected: workspace.currentSection ==
@@ -175,6 +185,14 @@ class TunBridgeShellScreen extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                  ),
+                  _SidebarItem(
+                    icon: CupertinoIcons.antenna_radiowaves_left_right,
+                    label: s.navPacketCapture,
+                    selected: workspace.currentSection ==
+                        NavigationSection.packetCapture,
+                    onTap: () => workspace
+                        .selectSection(NavigationSection.packetCapture),
                   ),
                   _SidebarItem(
                     icon: CupertinoIcons.slider_horizontal_3,
@@ -253,7 +271,9 @@ class TunBridgeShellScreen extends StatelessWidget {
     final AppStrings s = workspace.tr;
     final String title = switch (workspace.currentSection) {
       NavigationSection.overview => s.navOverview,
+      NavigationSection.trafficControl => s.navTrafficControl,
       NavigationSection.proxyAndNetwork => s.navProxyAndNetwork,
+      NavigationSection.packetCapture => s.navPacketCapture,
       NavigationSection.rulesAndEngine => s.navRulesAndEngine,
       NavigationSection.snapshotsAndLogs => s.navSnapshotsAndLogs,
     };
@@ -312,8 +332,12 @@ class TunBridgeShellScreen extends StatelessWidget {
   Widget _buildActiveSection() {
     return switch (workspace.currentSection) {
       NavigationSection.overview => OverviewDashboardView(workspace: workspace),
+      NavigationSection.trafficControl =>
+        TrafficControlView(workspace: workspace),
       NavigationSection.proxyAndNetwork =>
         DiagnosticsView(workspace: workspace),
+      NavigationSection.packetCapture =>
+        PacketCaptureView(workspace: workspace),
       NavigationSection.rulesAndEngine => PfTunnelView(workspace: workspace),
       NavigationSection.snapshotsAndLogs =>
         SnapshotsLogsView(workspace: workspace),
