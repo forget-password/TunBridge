@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"runtime"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestInspectCollaborationPacketAllowlist(t *testing.T) {
@@ -126,5 +128,68 @@ func TestBuildRawIPv4UDPChecksumsAndByteOrder(t *testing.T) {
 	gotCS := binary.BigEndian.Uint16(udpFrame[6:8])
 	if gotCS != expectedCS || gotCS == 0 {
 		t.Fatalf("UDP checksum mismatch: got 0x%04x, want 0x%04x", gotCS, expectedCS)
+	}
+}
+
+func TestRecvUDPPacketWithDstAndSpecificBindDemux(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin specific socket demux test")
+	}
+
+	// Verify IP_RECVDSTADDR extracts exact destination IPv4 address
+	rxFD, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, unix.IPPROTO_UDP)
+	if err != nil {
+		t.Fatalf("open rxFD: %v", err)
+	}
+	defer unix.Close(rxFD)
+	_ = unix.SetsockoptInt(rxFD, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1)
+	_ = unix.SetsockoptInt(rxFD, unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
+	if err := unix.SetsockoptInt(rxFD, unix.IPPROTO_IP, unix.IP_RECVDSTADDR, 1); err != nil {
+		t.Fatalf("set IP_RECVDSTADDR: %v", err)
+	}
+	if err := unix.Bind(rxFD, &unix.SockaddrInet4{Port: 0}); err != nil {
+		t.Fatalf("bind rxFD: %v", err)
+	}
+	sa, err := unix.Getsockname(rxFD)
+	if err != nil {
+		t.Fatalf("getsockname: %v", err)
+	}
+	port := sa.(*unix.SockaddrInet4).Port
+
+	// Bind a second socket specifically to 127.0.0.1:port (mirroring txFD on 192.168.2.1:5353)
+	txFD, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, unix.IPPROTO_UDP)
+	if err != nil {
+		t.Fatalf("open txFD: %v", err)
+	}
+	defer unix.Close(txFD)
+	_ = unix.SetsockoptInt(txFD, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1)
+	_ = unix.SetsockoptInt(txFD, unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
+	if err := unix.SetsockoptInt(txFD, unix.IPPROTO_IP, unix.IP_RECVDSTADDR, 1); err != nil {
+		t.Fatalf("set txFD IP_RECVDSTADDR: %v", err)
+	}
+	lo := [4]byte{127, 0, 0, 1}
+	if err := unix.Bind(txFD, &unix.SockaddrInet4{Port: port, Addr: lo}); err != nil {
+		t.Fatalf("bind txFD: %v", err)
+	}
+
+	// Send unicast query reply to 127.0.0.1:port -> Darwin demuxes to specific-bound txFD
+	senderFD, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, unix.IPPROTO_UDP)
+	if err != nil {
+		t.Fatalf("open senderFD: %v", err)
+	}
+	defer unix.Close(senderFD)
+	payload := BuildLyraPtrQuery(false)
+	if err := unix.Sendto(senderFD, payload, 0, &unix.SockaddrInet4{Port: port, Addr: lo}); err != nil {
+		t.Fatalf("sendto: %v", err)
+	}
+
+	buf := make([]byte, 256)
+	oob := make([]byte, 128)
+	n, dstIP, hasDst, _, err := recvUDPPacketWithDst(txFD, buf, oob)
+	if err != nil {
+		t.Fatalf("recvUDPPacketWithDst on txFD: %v", err)
+	}
+	if n != len(payload) || !hasDst || dstIP != lo {
+		t.Fatalf("unexpected recv result: n=%d hasDst=%v dstIP=%v", n, hasDst, dstIP)
 	}
 }
